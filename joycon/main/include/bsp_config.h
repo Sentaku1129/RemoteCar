@@ -7,6 +7,10 @@
 
 #define HTTPS_HOST "https://smart-car.sentaku.trade"
 
+// 版本号: 手动维护的语义版本 + 编译器自动生成的编译日期和时间。
+// __DATE__ 形如 "Jul 26 2026"，__TIME__ 形如 "23:27:06"。
+#define Version "V1.0.1 " __DATE__ " " __TIME__
+
 typedef enum
 {
     beep_none = 0,

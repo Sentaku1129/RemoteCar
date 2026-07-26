@@ -110,8 +110,8 @@ void lcd_write_command(uint8_t cmd)
         .user = (void *)0, // 用户数据：0 表示命令
     };
 
-    gpio_set_level(io_LCD_AO, 0); // DC = 0 表示命令
     xSemaphoreTake(lcd_spi_mutex, portMAX_DELAY);
+    gpio_set_level(io_LCD_AO, 0); // DC = 0 表示命令
     esp_err_t ret = spi_device_polling_transmit(spi_handle, &trans);
     xSemaphoreGive(lcd_spi_mutex);
     if (ret != ESP_OK)
@@ -129,9 +129,8 @@ void lcd_write_data(uint8_t data)
         .user = (void *)1,  // 用户数据：1 表示数据
     };
 
-    gpio_set_level(io_LCD_AO, 1); // DC = 1 表示数据
-
     xSemaphoreTake(lcd_spi_mutex, portMAX_DELAY);
+    gpio_set_level(io_LCD_AO, 1); // DC = 1 表示数据
     esp_err_t ret = spi_device_polling_transmit(spi_handle, &trans);
     xSemaphoreGive(lcd_spi_mutex);
     if (ret != ESP_OK)
@@ -152,9 +151,8 @@ void lcd_write_data_bulk(const uint8_t *data, size_t len)
         .user = (void *)1, // 用户数据：1 表示数据
     };
 
-    gpio_set_level(io_LCD_AO, 1); // DC = 1 表示数据
-
     xSemaphoreTake(lcd_spi_mutex, portMAX_DELAY);
+    gpio_set_level(io_LCD_AO, 1); // DC = 1 表示数据
     esp_err_t ret = spi_device_polling_transmit(spi_handle, &trans);
     xSemaphoreGive(lcd_spi_mutex);
     if (ret != ESP_OK)
@@ -675,8 +673,16 @@ esp_err_t bind_device(void *arg)
             user_free(__func__, resp);
             if (cJSON_GetObjectItem(root, "success") && cJSON_IsTrue(cJSON_GetObjectItem(root, "success")))
             {
-                sprintf(g_bind_car_dev.car, "%s", cJSON_GetObjectItem(root, "car")->valuestring);
-                g_bind_car_dev.is_bind = true;
+                cJSON *car = cJSON_GetObjectItem(root, "car");
+                if (car != NULL && car->valuestring != NULL)
+                {
+                    snprintf(g_bind_car_dev.car, sizeof(g_bind_car_dev.car), "%s", car->valuestring);
+                    g_bind_car_dev.is_bind = true;
+                }
+                else
+                {
+                    g_bind_car_dev.is_bind = false;
+                }
 
                 cJSON_Delete(root);
                 vTaskDelete(idle_disp_task_handle);
@@ -829,16 +835,23 @@ esp_err_t check_devices(void *arg)
                         cJSON *name = cJSON_GetObjectItem(item, "name");
                         cJSON *mac = cJSON_GetObjectItem(item, "mac");
 
+                        if (idx == NULL || name == NULL || mac == NULL ||
+                            name->valuestring == NULL || mac->valuestring == NULL)
+                        {
+                            ESP_LOGE(__func__, "device item missing field, skip");
+                            continue;
+                        }
+
                         dev_list[i].idx = idx->valueint;
                         itoa(dev_list[i].idx, dev_list[i].idxs, 10);
-                        sprintf(dev_list[i].name, name->valuestring);
-                        sprintf(dev_list[i].mac, mac->valuestring);
+                        snprintf(dev_list[i].name, sizeof(dev_list[i].name), "%s", name->valuestring);
+                        snprintf(dev_list[i].mac, sizeof(dev_list[i].mac), "%s", mac->valuestring);
 
                         dev_list_menu[i].name = dev_list[i].mac;
                         dev_list_menu[i].desc = dev_list[i].name;
 
                         dev_list_menu[i].supmenus = check_menu;
-                        dev_list_menu[i].supmenu_count = 3;
+                        dev_list_menu[i].supmenu_count = 1;
                         dev_list_menu[i].submenus = NULL;
                         dev_list_menu[i].submenu_count = 0;
 
@@ -869,7 +882,7 @@ esp_err_t check_devices(void *arg)
 }
 
 disp_menu_t check_menu[] = {
-    {"bond_disp", "bond display", settings_menu, 3, NULL, 0, NULL, NULL},
+    {"bond_disp", "bond display", settings_menu, 4, NULL, 0, NULL, NULL},
 };
 
 disp_menu_t settings_menu[] = {
@@ -1222,6 +1235,7 @@ void display_task(void *arg)
                         cJSON_Delete(root);
                     }
                 }
+                break;
 
                 default:
                     break;

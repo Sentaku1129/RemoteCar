@@ -47,5 +47,6 @@
     "bsp_dns.h": "c"
   },
   "idf.portWin": "COM5",
-  "idf.flashType": "UART"
+  "idf.flashType": "UART",
+  "idf.currentSetup": "d:\\code\\ESP\\v543\\v5.4.3\\esp-idf"
 }

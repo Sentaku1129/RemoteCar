@@ -124,12 +124,12 @@ esp_err_t joystick_read_left(joystick_value_t *value)
         return ESP_ERR_INVALID_ARG;
     }
 
-    adc_oneshot_read(unit_handle, LEFT_X_CHANNEL, &(value->x));
-    adc_oneshot_read(unit_handle, LEFT_Y_CHANNEL, &(value->y));
-
-    if (value->x < 0 || value->y < 0)
+    esp_err_t ret_x = adc_oneshot_read(unit_handle, LEFT_X_CHANNEL, &(value->x));
+    esp_err_t ret_y = adc_oneshot_read(unit_handle, LEFT_Y_CHANNEL, &(value->y));
+    if (ret_x != ESP_OK || ret_y != ESP_OK)
     {
-        ESP_LOGE(__func__, "Failed to read left joystick");
+        ESP_LOGE(__func__, "Failed to read left joystick: x=%s, y=%s",
+                 esp_err_to_name(ret_x), esp_err_to_name(ret_y));
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -142,12 +142,12 @@ esp_err_t joystick_read_right(joystick_value_t *value)
         return ESP_ERR_INVALID_ARG;
     }
 
-    adc_oneshot_read(unit_handle, RIGHT_X_CHANNEL, &(value->x));
-    adc_oneshot_read(unit_handle, RIGHT_Y_CHANNEL, &(value->y));
-
-    if (value->x < 0 || value->y < 0)
+    esp_err_t ret_x = adc_oneshot_read(unit_handle, RIGHT_X_CHANNEL, &(value->x));
+    esp_err_t ret_y = adc_oneshot_read(unit_handle, RIGHT_Y_CHANNEL, &(value->y));
+    if (ret_x != ESP_OK || ret_y != ESP_OK)
     {
-        ESP_LOGE(__func__, "Failed to read left joystick");
+        ESP_LOGE(__func__, "Failed to read right joystick: x=%s, y=%s",
+                 esp_err_to_name(ret_x), esp_err_to_name(ret_y));
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -248,6 +248,7 @@ void joystick_task(void *arg)
     joystick_init();
     battery_init();
     joystick_normalized_t left_norm = {0}, right_norm = {0};
+    int battery_read_cnt = 0;
     while (1)
     {
         if (joystick_read_left_normalized(&left_norm) == ESP_OK && joystick_read_right_normalized(&right_norm) == ESP_OK)
@@ -288,7 +289,11 @@ void joystick_task(void *arg)
                 joystcik_right_vitual_button = joystick_vitual_idle;
             }
 
-            battery_read();
+            if (battery_read_cnt++ >= 100) // 每 100 次 (约 1s) 读取一次电池
+            {
+                battery_read_cnt = 0;
+                battery_read();
+            }
         }
         else
         {

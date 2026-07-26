@@ -49,13 +49,12 @@ void beep_task(void *arg)
         .pin_bit_mask = 1ULL << BEEP_GPIO,
         .intr_type = GPIO_INTR_DISABLE,
         .mode = GPIO_MODE_OUTPUT,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
     };
     gpio_config(&beep_cfg);
     gpio_set_level(BEEP_GPIO, 0);
 
-    beep_queue = xQueueCreate(5, sizeof(beep_msg_t));
     beep_msg_t beep_msg = beep_none;
     while (1)
     {
@@ -105,7 +104,7 @@ static esp_err_t check_sys_config(void)
     if (ret != ESP_OK)
     {
         ESP_LOGI(__func__, "error (%s) opening NVS handle!", esp_err_to_name(ret));
-        goto check_sys_finally;
+        return ret;
     }
 
     size_t require_size = 0;
@@ -216,11 +215,6 @@ void save_wifi_config()
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     // ESP_LOGI(__func__, "event id: %d", event_id);
-    wifi_mode_t md;
-    esp_wifi_get_mode(&md);
-    if (md == WIFI_MODE_APSTA)
-        return;
-
     if (event_id == WIFI_EVENT_AP_STACONNECTED)
     {
         wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
@@ -272,8 +266,8 @@ static void web_connect_wifi(void)
         },
     };
 
-    sprintf((char *)wifi_config.sta.ssid, "%s", g_dev_config.dev_ssid);
-    sprintf((char *)wifi_config.sta.password, "%s", g_dev_config.dev_pswd);
+    snprintf((char *)wifi_config.sta.ssid, sizeof(wifi_config.sta.ssid), "%s", g_dev_config.dev_ssid);
+    snprintf((char *)wifi_config.sta.password, sizeof(wifi_config.sta.password), "%s", g_dev_config.dev_pswd);
 
     ESP_LOGI(__func__, "web sta try to connecting to %s~~~", wifi_config.sta.ssid);
     esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
@@ -298,8 +292,8 @@ static void dev_connect_wifi(void)
         },
     };
 
-    sprintf((char *)wifi_config.sta.ssid, "%s", g_dev_config.dev_ssid);
-    sprintf((char *)wifi_config.sta.password, "%s", g_dev_config.dev_pswd);
+    snprintf((char *)wifi_config.sta.ssid, sizeof(wifi_config.sta.ssid), "%s", g_dev_config.dev_ssid);
+    snprintf((char *)wifi_config.sta.password, sizeof(wifi_config.sta.password), "%s", g_dev_config.dev_pswd);
     ESP_LOGI(__func__, "wifi cfg: ssid: %s, pswd: %s", g_dev_config.dev_ssid, g_dev_config.dev_pswd);
 
     esp_wifi_set_mode(WIFI_MODE_STA);
@@ -325,7 +319,7 @@ static void start_softap(void)
     wifi_config_t wifi_config = {
         .ap = {
             .ssid = SOFT_AP_SSID,
-            .ssid_len = strlen(SOFT_AP_PSWD),
+            .ssid_len = strlen(SOFT_AP_SSID),
             .channel = 7,
             .password = SOFT_AP_PSWD,
             .max_connection = 2,
@@ -389,14 +383,15 @@ static esp_err_t root_uri_handler(httpd_req_t *req)
 static esp_err_t scan_uri_handler(httpd_req_t *req)
 {
     char *body = scan_wifi_ssid();
+    httpd_resp_set_type(req, "application/json");
     if (body == NULL)
     {
         ESP_LOGE(__func__, "no ap wifi");
-        httpd_resp_send(req, "[]", strlen("[]"));
+        httpd_resp_send(req, "[]", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
     }
     ESP_LOGI(__func__, "ap list: %s", body);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, body, strlen(body));
+    httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
     user_free(__func__, body);
     return ESP_OK;
 }
@@ -441,11 +436,11 @@ static esp_err_t config_uri_handler(httpd_req_t *req)
     memset(g_dev_config.dev_name, 0x00, sizeof(g_dev_config.dev_name));
 
     p = cJSON_GetObjectItem(root, "ssid") ? cJSON_GetObjectItem(root, "ssid")->valuestring : "";
-    strcpy(g_dev_config.dev_ssid, p);
+    snprintf(g_dev_config.dev_ssid, sizeof(g_dev_config.dev_ssid), "%s", p);
     p = cJSON_GetObjectItem(root, "pswd") ? cJSON_GetObjectItem(root, "pswd")->valuestring : "";
-    strcpy(g_dev_config.dev_pswd, p);
+    snprintf(g_dev_config.dev_pswd, sizeof(g_dev_config.dev_pswd), "%s", p);
     p = cJSON_GetObjectItem(root, "name") ? cJSON_GetObjectItem(root, "name")->valuestring : "";
-    strcpy(g_dev_config.dev_name, p);
+    snprintf(g_dev_config.dev_name, sizeof(g_dev_config.dev_name), "%s", p);
 
     ESP_LOGI(__func__, "ssid: %s, pswd: %s, name: %s", g_dev_config.dev_ssid, g_dev_config.dev_pswd, g_dev_config.dev_name);
 
@@ -587,9 +582,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     {
     case MQTT_EVENT_CONNECTED:
     {
-        char *mqtt_topic_cloud = user_malloc(64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        memset(mqtt_topic_cloud, 0x00, 64);
-        sprintf(mqtt_topic_cloud, "%s/%s/user/get", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
+        char mqtt_topic_cloud[64] = {0};
+        snprintf(mqtt_topic_cloud, sizeof(mqtt_topic_cloud), "%s/%s/user/get", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
         ESP_LOGI(__func__, "topic is %s", mqtt_topic_cloud);
 
         esp_mqtt_client_subscribe(g_mqtt_client, mqtt_topic_cloud, 1);
@@ -694,8 +688,8 @@ try_get_dev_info:
 
     if (retry > 12)
     {
+        ESP_LOGE(__func__, "device info get retry exceeded, restarting");
         esp_restart();
-        vTaskDelay(pdMS_TO_TICKS(5000));
     }
 
     if (ret != ESP_OK)
@@ -738,9 +732,9 @@ try_get_dev_info:
                 memset(g_dev_mqtt.DeviceName, 0x00, sizeof(g_dev_mqtt.DeviceName));
                 memset(g_dev_mqtt.DeviceSecret, 0x00, sizeof(g_dev_mqtt.DeviceSecret));
 
-                strcpy(g_dev_mqtt.ProductKey, product_key);
-                strcpy(g_dev_mqtt.DeviceName, device_name);
-                strcpy(g_dev_mqtt.DeviceSecret, device_secret);
+                snprintf(g_dev_mqtt.ProductKey, sizeof(g_dev_mqtt.ProductKey), "%s", product_key);
+                snprintf(g_dev_mqtt.DeviceName, sizeof(g_dev_mqtt.DeviceName), "%s", device_name);
+                snprintf(g_dev_mqtt.DeviceSecret, sizeof(g_dev_mqtt.DeviceSecret), "%s", device_secret);
             }
             cJSON_Delete(root);
         }
@@ -771,8 +765,8 @@ try_get_bind_dev:
 
     if (retry > 12)
     {
+        ESP_LOGE(__func__, "get bind dev retry exceeded, restarting");
         esp_restart();
-        vTaskDelay(pdMS_TO_TICKS(5000));
     }
 
     if (ret != ESP_OK)
@@ -790,15 +784,23 @@ try_get_bind_dev:
             retry++;
             ESP_LOGE(__func__, "resp parse to json fail! retry times: %d", retry);
             vTaskDelay(pdMS_TO_TICKS(5000));
+            goto try_get_bind_dev;
         }
         else
         {
             bool success = cJSON_IsTrue(cJSON_GetObjectItem(root, "success"));
             if (success)
             {
-                g_bind_car_dev.is_bind = true;
-                memset(g_bind_car_dev.car, 0x00, sizeof(g_bind_car_dev.car));
-                sprintf(g_bind_car_dev.car, "%s", cJSON_GetObjectItem(root, "remote")->valuestring);
+                cJSON *remote = cJSON_GetObjectItem(root, "remote");
+                if (remote != NULL && remote->valuestring != NULL)
+                {
+                    g_bind_car_dev.is_bind = true;
+                    snprintf(g_bind_car_dev.car, sizeof(g_bind_car_dev.car), "%s", remote->valuestring);
+                }
+                else
+                {
+                    g_bind_car_dev.is_bind = false;
+                }
             }
             else
             {
@@ -816,16 +818,16 @@ try_get_bind_dev:
 
 void reset_timer_callback(void *arg)
 {
-    esp_mqtt_client_stop(g_mqtt_client);
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (g_mqtt_client != NULL)
+    {
+        esp_mqtt_client_stop(g_mqtt_client);
+    }
     ESP_LOGI(__func__, "dev will restart");
     esp_restart();
 }
 
 void mqtt_publish_task(void *arg)
 {
-    publish_queue = xQueueCreate(10, sizeof(mqtt_message_t));
-
     while (1)
     {
 
@@ -835,7 +837,7 @@ void mqtt_publish_task(void *arg)
             if (msg.data != NULL)
             {
                 char joycon_topic[128] = {0};
-                sprintf(joycon_topic, "/%s/%s/user/joycon", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
+                snprintf(joycon_topic, sizeof(joycon_topic), "/%s/%s/user/joycon", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
                 esp_mqtt_client_publish(g_mqtt_client, joycon_topic, msg.data, 0, 1, 0);
 
                 if (msg.dynamic)
@@ -849,6 +851,7 @@ void mqtt_publish_task(void *arg)
 
 void app_main(void)
 {
+    ESP_LOGI("FW", "Version: %s", Version);
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -864,6 +867,9 @@ void app_main(void)
         .callback = reset_timer_callback,
     };
     esp_timer_create(&esp_timer_args, &g_reset_timer);
+
+    beep_queue = xQueueCreate(5, sizeof(beep_msg_t));
+    publish_queue = xQueueCreate(10, sizeof(mqtt_message_t));
 
     xTaskCreatePinnedToCore(beep_task, "beep_task", 1024 * 4, NULL, 6, NULL, 0);
     xTaskCreatePinnedToCore(button_task, "button_task", 1024 * 4, NULL, 10, NULL, 0);
@@ -897,6 +903,4 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
         ESP_LOGI(__func__, "hello world, rssi = %d", g_wifi_rssi);
     }
-
-    printf("Hello world!\n");
 }

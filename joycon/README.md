@@ -94,3 +94,62 @@ idf.py -p PORT flash monitor
 * For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
 
 We will get back to you as soon as possible.
+
+## 📋 更新日志 (Changelog)
+
+### V1.0.1
+
+**修复了大量稳定性与安全问题。**
+
+#### 🔴 严重 (可能导致崩溃/死锁/数据损坏)
+
+- **`scan_uri_handler` 空指针解引用 + 重复响应** (`main.c`)
+  扫描失败时缺少 `return`，随后 `strlen(body)` 对空指针解引用崩溃；同时对同一请求发送了两次 HTTP 响应。
+- **`reset_timer_callback` 在 esp_timer 回调中 vTaskDelay + 空指针** (`main.c`)
+  esp_timer 回调运行在定时器服务任务，禁止 `vTaskDelay`；且配网分支下 `g_mqtt_client` 为 NULL 时调用 `esp_mqtt_client_stop` 崩溃。已移除 `vTaskDelay` 并加判空。
+- **`check_sys_config` nvs_close 野句柄** (`main.c`)
+  `nvs_open` 失败后对未初始化的 `nvs_handle` 调用 `nvs_close`（未定义行为）。失败直接 `return`。
+- **`get_bind_dev` JSON 解析失败漏掉重试** (`main.c`)
+  与 `get_device_info` 不一致，解析失败后未 `goto` 重试即继续执行。
+- **动态菜单 `supmenu_count` 越界** (`bsp_display.c`)
+  `check_menu` 实际只有 1 个元素，`dev_list_menu[i].supmenu_count` 却写成 3，返回上级菜单时 `draw_menu_screen` 越界访问未初始化内存。
+- **`check_devices` cJSON 子项空指针解引用** (`bsp_display.c`)
+  `idx`/`name`/`mac` 任一缺失即解引用崩溃。
+- **`bind_device` 的 `car` 字段空指针解引用** (`bsp_display.c`)
+
+#### 🟠 并发与时序
+
+- **DC 引脚 `io_LCD_AO` 在 SPI 互斥锁之外设置** (`bsp_display.c`)
+  三个 SPI 写函数把 `gpio_set_level(io_LCD_AO,…)` 从锁外移入锁内，修复 `idle_disp_task` 与 `display_task` 并发刷屏导致的命令/数据电平交错、屏幕花屏。
+- **APSTA 模式下 STA 断线不重连** (`main.c`)
+  `wifi_event_handler` 中 `if (md == WIFI_MODE_APSTA) return;` 屏蔽了所有事件，导致配网分支下 STA 断线无法自动重连。改为按事件 ID 处理。
+
+#### 🟡 缓冲区溢出 / 输入校验
+
+- **`config_uri_handler` strcpy 溢出** (`main.c`)
+  用户提交的 WiFi 配置直接 `strcpy` 进 32 字节缓冲区。改用 `snprintf`。
+- **`web/dev_connect_wifi` sprintf 写 wifi_config** (`main.c`)
+  改用 `snprintf` 限制到 `sizeof(wifi_config.sta.ssid)`。
+- **`start_softap` ssid_len 用错变量** (`main.c`)
+  `ssid_len = strlen(SOFT_AP_PSWD)` 应为 `strlen(SOFT_AP_SSID)`。
+- **MQTT topic `user_malloc(64)` 泄漏** (`main.c`)
+  仅用于 `subscribe` 后未释放。改为栈上局部数组。
+- **`get_device_info`/`get_bind_dev` 三元组 strcpy 溢出** (`main.c`)
+  改用 `snprintf`。
+
+#### 🟢 资源 / 死代码 / 健壮性
+
+- **`beep_task` GPIO 同时启用上拉和下拉** (`main.c`)
+  输出引脚同时上下拉属硬件冲突。改为都 DISABLE。
+- **`app_main` 主循环后 `printf("Hello world!")` 死代码** (`main.c`)
+- **`get_device_info`/`get_bind_dev` 中 `esp_restart()` 后 `vTaskDelay` 死代码** (`main.c`)
+- **`display_task` 的 `case 2` 缺 `break`** (`bsp_display.c`)
+  摇杆值上报后落入 `default`。
+- **`joystick_read_left/right` 未检查 ADC 返回值** (`bsp_joystick.c`)
+  原用非法的 `value<0` 判断，改检查 `adc_oneshot_read` 的 `esp_err_t`。
+- **`battery_read` 调用过频** (`bsp_joystick.c`)
+  10ms 一次改为约 1s 一次。
+- **`CMakeLists.txt` 源文件重复** (`main/CMakeLists.txt`)
+  `bsp_joystick.c` / `bsp_display.c` 被列出两次，已去重。
+- **队列创建竞态** (`main.c`)
+  `beep_queue`/`publish_queue` 原在各任务内创建，消费者可能在创建前发送。提前到 `app_main` 统一创建。
