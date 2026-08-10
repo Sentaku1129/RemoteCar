@@ -369,6 +369,7 @@ static char *scan_wifi_ssid()
     char *data = cJSON_PrintUnformatted(wifi_array);
 
     cJSON_Delete(wifi_array);
+    user_free(__func__, ap_info);
     return data;
 }
 
