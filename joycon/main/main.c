@@ -34,7 +34,7 @@ bool g_wifi_connected = false;
 int g_wifi_con_status = 0;
 int g_wifi_rssi = 0;
 dev_config_t g_dev_config = {0};
-bind_car_dev_t g_bind_car_dev = {.car = {0}, .is_bind = false};
+bind_remote_dev_t g_bind_remote_dev = {.remote = {0}, .is_bind = false};
 joy_adjust_value_t joy_adjust_offset_value = {0};
 dev_mqtt_t g_dev_mqtt = {0};
 esp_mqtt_client_handle_t g_mqtt_client = NULL;
@@ -795,24 +795,24 @@ try_get_bind_dev:
                 cJSON *remote = cJSON_GetObjectItem(root, "remote");
                 if (remote != NULL && remote->valuestring != NULL)
                 {
-                    g_bind_car_dev.is_bind = true;
-                    snprintf(g_bind_car_dev.car, sizeof(g_bind_car_dev.car), "%s", remote->valuestring);
+                    g_bind_remote_dev.is_bind = true;
+                    snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", remote->valuestring);
                 }
                 else
                 {
-                    g_bind_car_dev.is_bind = false;
+                    g_bind_remote_dev.is_bind = false;
                 }
             }
             else
             {
-                g_bind_car_dev.is_bind = false;
-                memset(g_bind_car_dev.car, 0x00, sizeof(g_bind_car_dev.car));
+                g_bind_remote_dev.is_bind = false;
+                memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
             }
             cJSON_Delete(root);
         }
     }
 
-    ESP_LOGI(__func__, "remote %s bind dev[%s]", g_bind_car_dev.is_bind ? "is" : "is not", g_bind_car_dev.is_bind ? g_bind_car_dev.car : "NULL");
+    ESP_LOGI(__func__, "remote %s bind dev[%s]", g_bind_remote_dev.is_bind ? "is" : "is not", g_bind_remote_dev.is_bind ? g_bind_remote_dev.remote : "NULL");
     user_free(__func__, resp);
     user_free(__func__, body);
 }

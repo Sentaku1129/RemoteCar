@@ -1,5 +1,5 @@
-#ifndef _BSP_CONFI_
-#define _BSP_CONFI_
+#ifndef _BSP_CONFIG_
+#define _BSP_CONFIG_
 
 #define user_malloc(size, caps) heap_caps_malloc(size, caps)
 #define user_iram_malloc(size, caps) heap_caps_malloc(size, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM)
@@ -43,9 +43,9 @@ typedef struct
 
 typedef struct
 {
-    char car[13];
+    char remote[32];
     bool is_bind;
-} bind_car_dev_t;
+} bind_remote_dev_t;
 
 #define dev_host_web  "http://192.168.4.1"
 
@@ -60,14 +60,14 @@ typedef struct
 #define NVS_SYS_RIGHT_Y_OFFSET   "right_y_offset"
 
 // soft ap
-#define SOFT_AP_SSID        "JOYSTICK"
+#define SOFT_AP_SSID        "JOYSTICK_AP"
 #define SOFT_AP_PSWD        "88888888"
 
 extern bool g_wifi_connected;
 extern int g_wifi_rssi;
 
 extern dev_config_t g_dev_config;
-extern bind_car_dev_t g_bind_car_dev;
+extern bind_remote_dev_t g_bind_remote_dev;
 extern QueueHandle_t publish_queue;
 extern QueueHandle_t beep_queue;
 

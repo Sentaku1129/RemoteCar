@@ -676,12 +676,12 @@ esp_err_t bind_device(void *arg)
                 cJSON *car = cJSON_GetObjectItem(root, "car");
                 if (car != NULL && car->valuestring != NULL)
                 {
-                    snprintf(g_bind_car_dev.car, sizeof(g_bind_car_dev.car), "%s", car->valuestring);
-                    g_bind_car_dev.is_bind = true;
+                    snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", car->valuestring);
+                    g_bind_remote_dev.is_bind = true;
                 }
                 else
                 {
-                    g_bind_car_dev.is_bind = false;
+                    g_bind_remote_dev.is_bind = false;
                 }
 
                 cJSON_Delete(root);
@@ -724,8 +724,8 @@ esp_err_t unbind_device(void *arg)
             user_free(__func__, resp);
             if (cJSON_GetObjectItem(root, "success") && cJSON_IsTrue(cJSON_GetObjectItem(root, "success")))
             {
-                memset(g_bind_car_dev.car, 0x00, sizeof(g_bind_car_dev.car));
-                g_bind_car_dev.is_bind = false;
+                memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
+                g_bind_remote_dev.is_bind = false;
 
                 cJSON_Delete(root);
                 vTaskDelete(idle_disp_task_handle);
@@ -1174,13 +1174,13 @@ void display_task(void *arg)
                     {
                     case 0:
                     {
-                        if (g_bind_car_dev.is_bind)
+                        if (g_bind_remote_dev.is_bind)
                         {
                             remote_led_status = !remote_led_status;
                             cJSON *root = cJSON_CreateObject();
                             cJSON_AddNumberToObject(root, "code", 201);
                             cJSON_AddBoolToObject(root, "data", remote_led_status);
-                            cJSON_AddStringToObject(root, "remote", g_bind_car_dev.car);
+                            cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                             char *publish = cJSON_PrintUnformatted(root);
                             mqtt_message_t msg = {
                                 .data = publish,
@@ -1213,7 +1213,7 @@ void display_task(void *arg)
                 break;
                 case 2:
                 {
-                    if (g_bind_car_dev.is_bind)
+                    if (g_bind_remote_dev.is_bind)
                     {
                         cJSON *root = cJSON_CreateObject();
                         cJSON_AddNumberToObject(root, "code", 101);
@@ -1221,7 +1221,7 @@ void display_task(void *arg)
                         cJSON_AddNumberToObject(data, "left", evt.nor_val.y);
                         cJSON_AddNumberToObject(data, "right", evt.nor_val.x);
                         cJSON_AddItemToObject(root, "data", data);
-                        cJSON_AddStringToObject(root, "remote", g_bind_car_dev.car);
+                        cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                         char *publish = cJSON_PrintUnformatted(root);
                         mqtt_message_t msg = {
                             .data = publish,
