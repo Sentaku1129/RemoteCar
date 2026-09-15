@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>设备管理 - 智能小车管理后台</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+        body { background: #f0f2f5; min-height: 100vh; }
+
+        .topbar {
+            background: #fff; padding: 0 28px; height: 56px;
+            display: flex; align-items: center; justify-content: space-between;
+            box-shadow: 0 1px 4px rgba(0,0,0,.08);
+            position: sticky; top: 0; z-index: 10;
+        }
+        .topbar .brand { font-size: 17px; font-weight: 700; color: #1f2937; }
+        .topbar nav a {
+            color: #4b5563; text-decoration: none; margin-left: 22px; font-size: 14px;
+            padding: 6px 2px; border-bottom: 2px solid transparent;
+        }
+        .topbar nav a:hover, .topbar nav a.active { color: #2563eb; border-bottom-color: #2563eb; }
+        .topbar .user-box { display: flex; align-items: center; gap: 12px; }
+        .topbar .user-box span { color: #6b7280; font-size: 14px; }
+        .topbar .user-box a { color: #ef4444; text-decoration: none; font-size: 14px; }
+
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 20px; }
+
+        .toolbar {
+            background: #fff; border-radius: 12px; padding: 16px 20px;
+            box-shadow: 0 1px 4px rgba(0,0,0,.06);
+            display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 18px;
+        }
+        .toolbar select, .toolbar input {
+            padding: 9px 12px; border-radius: 8px; border: 1px solid #d1d5db;
+            font-size: 14px; outline: none; background: #fff;
+        }
+        .toolbar input { width: 260px; }
+        .toolbar .spacer { flex: 1; }
+        .toolbar .count { color: #6b7280; font-size: 13px; }
+
+        table.card {
+            width: 100%; border-collapse: collapse; background: #fff;
+            border-radius: 12px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+        }
+        table.card th {
+            background: #f9fafb; color: #6b7280; font-size: 13px; font-weight: 600;
+            text-align: left; padding: 12px 16px; border-bottom: 1px solid #e5e7eb;
+        }
+        .batch-checkbox { width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb; }
+        .btn-batch {
+            padding: 9px 16px; border-radius: 8px; border: 1px solid #d97706;
+            background: #fffbeb; color: #d97706; font-size: 13px; cursor: pointer;
+        }
+        .btn-batch:disabled { opacity: .5; cursor: not-allowed; }
+        .btn-batch-danger {
+            padding: 9px 16px; border-radius: 8px; border: 1px solid #dc2626;
+            background: #fef2f2; color: #dc2626; font-size: 13px; cursor: pointer;
+        }
+        .btn-batch-danger:disabled { opacity: .5; cursor: not-allowed; }
+        .batch-bar {
+            background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px;
+            padding: 10px 18px; margin-bottom: 14px; display: none;
+            align-items: center; justify-content: space-between; font-size: 14px; color: #1e40af;
+        }
+        .batch-bar.show { display: flex; }
+        .batch-bar button { border: none; background: none; color: #2563eb; cursor: pointer; font-size: 13px; }
+        .selected-summary { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+            background: #1f2937; color: #fff; padding: 10px 22px; border-radius: 999px;
+            font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.3); display: none; z-index: 90; }
+        .selected-summary.show { display: block; }
+        table.card td {
+            padding: 13px 16px; font-size: 14px; color: #374151;
+            border-bottom: 1px solid #f3f4f6;
+        }
+        table.card tr:hover td { background: #f9fafb; }
+        td .mac { font-family: Consolas, monospace; color: #111827; }
+        td .name { font-weight: 600; }
+
+        .tag {
+            display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+        }
+        .tag-remote { background: #d1fae5; color: #047857; }
+        .tag-car    { background: #ffedd5; color: #c2410c; }
+        .tag-bound  { background: #dbeafe; color: #1d4ed8; }
+        .tag-free   { background: #f3f4f6; color: #6b7280; }
+        .tag-online { background: #dcfce7; color: #15803d; }
+        .tag-offline{ background: #f3f4f6; color: #9ca3af; }
+
+        .actions button, .actions a {
+            border: none; border-radius: 6px; padding: 6px 12px; font-size: 13px;
+            cursor: pointer; text-decoration: none; margin-right: 6px;
+        }
+        .btn-view   { background: #eff6ff; color: #2563eb; }
+        .btn-rename { background: #f0fdf4; color: #16a34a; }
+        .btn-unbind { background: #fef3c7; color: #d97706; }
+        .btn-del    { background: #fef2f2; color: #dc2626; }
+
+        .pager {
+            display: flex; align-items: center; justify-content: flex-end;
+            gap: 8px; margin-top: 16px;
+        }
+        .pager button {
+            padding: 7px 14px; border: 1px solid #d1d5db; background: #fff;
+            border-radius: 7px; font-size: 13px; cursor: pointer; color: #374151;
+        }
+        .pager button:disabled { opacity: .45; cursor: not-allowed; }
+        .pager .page-info { color: #6b7280; font-size: 13px; }
+
+        .empty {
+            background: #fff; border-radius: 12px; padding: 60px 0; text-align: center;
+            color: #9ca3af; font-size: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+        }
+
+        /* 模态框 */
+        .modal-mask {
+            display: none; position: fixed; inset: 0; background: rgba(17,24,39,.5);
+            align-items: center; justify-content: center; z-index: 100;
+        }
+        .modal-mask.show { display: flex; }
+        .modal {
+            width: 420px; background: #fff; border-radius: 12px; padding: 26px 24px;
+            box-shadow: 0 20px 50px rgba(0,0,0,.25);
+        }
+        .modal h3 { font-size: 16px; color: #111827; margin-bottom: 18px; }
+        .modal p { font-size: 14px; color: #4b5563; margin-bottom: 18px; line-height: 1.6; }
+        .modal input {
+            width: 100%; padding: 10px 12px; border: 1px solid #d1d5db;
+            border-radius: 8px; font-size: 14px; outline: none; margin-bottom: 18px;
+        }
+        .modal .btns { display: flex; justify-content: flex-end; gap: 10px; }
+        .modal .btns button {
+            padding: 9px 20px; border-radius: 8px; border: none; font-size: 14px; cursor: pointer;
+        }
+        .btn-cancel { background: #f3f4f6; color: #374151; }
+        .btn-confirm-rename { background: #16a34a; color: #fff; }
+        .btn-confirm-del { background: #dc2626; color: #fff; }
+
+        /* 绑定选择模态框 */
+        .bind-select { width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px; margin-bottom: 18px; font-size: 14px; }
+
+        /* Toast */
+        .toast {
+            position: fixed; top: 76px; right: 24px; z-index: 200;
+            padding: 12px 20px; border-radius: 10px; color: #fff;
+            font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.2);
+            opacity: 0; transform: translateY(-8px); transition: all .25s; pointer-events: none;
+        }
+        .toast.show { opacity: 1; transform: translateY(0); }
+        .toast.ok   { background: #16a34a; }
+        .toast.err  { background: #dc2626; }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <div class="brand">智能小车管理后台</div>
+        <nav>
+            <a href="{{ url_for('admin.dashboard') }}">设备总览</a>
+            <a href="{{ url_for('admin.devices_page') }}" class="active">设备管理</a>
+            <a href="{{ url_for('admin.logs_page') }}">操作日志</a>
+        </nav>
+        <div class="user-box">
+            <span>admin</span>
+            <a href="{{ url_for('admin.logout') }}">退出</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="toolbar">
+            <select id="filter-type">
+                <option value="">全部类型</option>
+                <option value="1">遥控器 (type=1)</option>
+                <option value="2">小车 (type=2)</option>
+            </select>
+            <select id="filter-bound">
+                <option value="">绑定状态：全部</option>
+                <option value="bound">已绑定</option>
+                <option value="free">未绑定</option>
+            </select>
+            <select id="filter-online">
+                <option value="">在线状态：全部</option>
+                <option value="online">在线</option>
+                <option value="offline">离线</option>
+            </select>
+            <input type="text" id="keyword" placeholder="搜索名称或MAC...">
+            <div class="spacer"></div>
+            <span class="count" id="total-count">共 0 台设备</span>
+            <button class="btn-batch" id="btn-batch-unbind" onclick="openBatchUnbind()" disabled>批量解绑</button>
+            <button class="btn-batch-danger" id="btn-batch-delete" onclick="openBatchDelete()" disabled>批量删除</button>
+            <button class="btn" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 18px;cursor:pointer;" onclick="openBindModal()">建立绑定</button>
+        </div>
+
+        <div class="batch-bar" id="batch-bar">
+            <span>已选 <b id="sel-count">0</b> 台设备</span>
+            <button onclick="clearSelection()">取消全选</button>
+        </div>
+
+        <table class="card" id="device-table">
+            <thead>
+                <tr>
+                    <th style="width:40px"><input type="checkbox" class="batch-checkbox" id="check-all" onchange="toggleSelectAll(this.checked)"></th>
+                    <th style="width:50px">ID</th>
+                    <th>设备名称</th>
+                    <th>MAC (DeviceName)</th>
+                    <th>类型</th>
+                    <th>绑定对象</th>
+                    <th>绑定状态</th>
+                    <th>在线</th>
+                    <th>最后活跃</th>
+                    <th style="width:260px">操作</th>
+                </tr>
+            </thead>
+            <tbody id="device-tbody"></tbody>
+        </table>
+
+        <div class="empty" id="empty-box" style="display:none">暂无设备</div>
+
+        <div class="pager">
+            <button id="btn-prev" onclick="changePage(-1)">上一页</button>
+            <span class="page-info" id="page-info">1 / 1</span>
+            <button id="btn-next" onclick="changePage(1)">下一页</button>
+        </div>
+    </div>
+
+    <!-- 改名模态框 -->
+    <div class="modal-mask" id="rename-modal">
+        <div class="modal">
+            <h3>修改设备名称</h3>
+            <p id="rename-target"></p>
+            <input type="text" id="rename-input" maxlength="15" placeholder="新名称（不超过15个字符）">
+            <div class="btns">
+                <button class="btn-cancel" onclick="closeModal('rename-modal')">取消</button>
+                <button class="btn-confirm-rename" onclick="submitRename()">确认修改</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 删除确认模态框 -->
+    <div class="modal-mask" id="delete-modal">
+        <div class="modal">
+            <h3>删除设备</h3>
+            <p>确定删除 <b id="delete-target"></b> 吗？<br>将同时解除绑定关系，并同步删除阿里云端设备，不可恢复。</p>
+            <div class="btns">
+                <button class="btn-cancel" onclick="closeModal('delete-modal')">取消</button>
+                <button class="btn-confirm-del" onclick="submitDelete()">确认删除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 批量解绑确认 -->
+    <div class="modal-mask" id="batch-unbind-modal">
+        <div class="modal">
+            <h3>批量解绑</h3>
+            <p>确定解除已选 <b id="batch-unbind-count">0</b> 台设备的绑定关系？未绑定的设备将被跳过。</p>
+            <div class="btns">
+                <button class="btn-cancel" onclick="closeModal('batch-unbind-modal')">取消</button>
+                <button style="background:#d97706;color:#fff;" onclick="submitBatchUnbind()">确认解绑</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 批量删除确认 -->
+    <div class="modal-mask" id="batch-delete-modal">
+        <div class="modal">
+            <h3>批量删除</h3>
+            <p>确定删除已选 <b id="batch-delete-count">0</b> 台设备？将同时解除各自的绑定关系，并同步删除云端设备，不可恢复。</p>
+            <div class="btns">
+                <button class="btn-cancel" onclick="closeModal('batch-delete-modal')">取消</button>
+                <button class="btn-confirm-del" onclick="submitBatchDelete()">确认删除</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="selected-summary" id="selected-summary"></div>
+
+    <!-- 绑定模态框 -->
+    <div class="modal-mask" id="bind-modal">
+        <div class="modal">
+            <h3>建立绑定</h3>
+            <p>选择一台遥控器与一台小车进行绑定</p>
+            <select class="bind-select" id="bind-remote"><option value="">-- 选择遥控器 --</option></select>
+            <select class="bind-select" id="bind-car"><option value="">-- 选择小车 --</option></select>
+            <div class="btns">
+                <button class="btn-cancel" onclick="closeModal('bind-modal')">取消</button>
+                <button style="background:#2563eb;color:#fff;" onclick="submitBind()">确认绑定</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <script>
+        let currentPage = 1;
+        const pageSize = 20;
+        let currentDevices = [];
+        let selectedIds = new Set();   // 已选设备 ID（跨筛选保留，翻页/刷新后仍有效）
+
+        function esc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g,
+                c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        function toast(msg, ok = true) {
+            const t = document.getElementById('toast');
+            t.textContent = msg;
+            t.className = 'toast show ' + (ok ? 'ok' : 'err');
+            setTimeout(() => t.className = 'toast', 2500);
+        }
+
+        function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+        async function loadDevices() {
+            const type = document.getElementById('filter-type').value;
+            const bound = document.getElementById('filter-bound').value;
+            const online = document.getElementById('filter-online').value;
+            const keyword = document.getElementById('keyword').value.trim();
+
+            let url = `/admin/api/devices?page=${currentPage}&page_size=${pageSize}`;
+            if (type) url += `&type=${type}`;
+            if (keyword) url += `&keyword=${encodeURIComponent(keyword)}`;
+
+            try {
+                const res = await fetch(url);
+                if (res.status === 401) { location.href = '/admin/login'; return; }
+                const json = await res.json();
+                if (!json.success) { toast(json.error || '加载失败', false); return; }
+
+                currentDevices = json.data || [];
+                // 前端过滤绑定/在线状态
+                let rows = currentDevices;
+                if (bound === 'bound') rows = rows.filter(d => d.is_bound);
+                if (bound === 'free') rows = rows.filter(d => !d.is_bound);
+                if (online === 'online') rows = rows.filter(d => d.is_online === 1);
+                if (online === 'offline') rows = rows.filter(d => d.is_online !== 1);
+
+                renderTable(rows);
+                renderPager(json.total, json.page);
+                document.getElementById('total-count').textContent = `共 ${json.total} 台设备`;
+            } catch (e) {
+                toast('网络错误: ' + e.message, false);
+            }
+        }
+
+        function renderTable(rows) {
+            const tbody = document.getElementById('device-tbody');
+            const table = document.getElementById('device-table');
+            const empty = document.getElementById('empty-box');
+
+            if (!rows.length) {
+                table.style.display = 'none';
+                empty.style.display = 'block';
+                return;
+            }
+            table.style.display = '';
+            empty.style.display = 'none';
+
+            tbody.innerHTML = rows.map(d => `
+                <tr data-id="${d.id}">
+                    <td><input type="checkbox" class="batch-checkbox row-check" data-id="${d.id}" ${selectedIds.has(d.id) ? 'checked' : ''} onchange="toggleSelect(${d.id}, this.checked)"></td>
+                    <td>${d.id}</td>
+                    <td><span class="name">${esc(d.car_name)}</span></td>
+                    <td><span class="mac">${esc(d.device_name)}</span></td>
+                    <td>${d.type === 2
+                        ? '<span class="tag tag-car">小车</span>'
+                        : '<span class="tag tag-remote">遥控器</span>'}</td>
+                    <td>${d.remote
+                        ? `<span class="mac">${esc(d.remote)}</span>${d.remote_name ? ' <small>(' + esc(d.remote_name) + ')</small>' : ''}`
+                        : '<span style="color:#9ca3af">—</span>'}</td>
+                    <td>${d.is_bound
+                        ? '<span class="tag tag-bound">已绑定</span>'
+                        : '<span class="tag tag-free">未绑定</span>'}</td>
+                    <td>${d.is_online === 1
+                        ? '<span class="tag tag-online">在线</span>'
+                        : '<span class="tag tag-offline">离线</span>'}</td>
+                    <td>${d.last_seen_at ? esc(String(d.last_seen_at).slice(0, 19)) : '—'}</td>
+                    <td class="actions">
+                        <a class="btn-view" href="/admin/devices/${d.id}">详情</a>
+                        <button class="btn-rename" onclick="openRename(${d.id})">改名</button>
+                        ${d.is_bound ? `<button class="btn-unbind" onclick="unbindDevice(${d.id})">解绑</button>` : ''}
+                        <button class="btn-del" onclick="openDelete(${d.id})">删除</button>
+                    </td>
+                </tr>`).join('');
+
+            // 同步全选框状态（当前页全选时勾选）
+            const pageIds = rows.map(d => d.id);
+            document.getElementById('check-all').checked =
+                pageIds.length > 0 && pageIds.every(id => selectedIds.has(id));
+            updateBatchUI();
+        }
+
+        // ===== 批量选择 =====
+        function toggleSelect(id, checked) {
+            if (checked) selectedIds.add(id); else selectedIds.delete(id);
+            updateBatchUI();
+        }
+
+        function toggleSelectAll(checked) {
+            // 仅全选/取消当前页可见行
+            document.querySelectorAll('.row-check').forEach(cb => {
+                const id = Number(cb.dataset.id);
+                if (checked) selectedIds.add(id); else selectedIds.delete(id);
+                cb.checked = checked;
+            });
+            updateBatchUI();
+        }
+
+        function clearSelection() {
+            selectedIds.clear();
+            document.querySelectorAll('.row-check').forEach(cb => cb.checked = false);
+            document.getElementById('check-all').checked = false;
+            updateBatchUI();
+        }
+
+        function updateBatchUI() {
+            const n = selectedIds.size;
+            // 工具栏按钮状态与计数
+            document.getElementById('btn-batch-delete').disabled = n === 0;
+            document.getElementById('btn-batch-unbind').disabled = n === 0;
+            document.getElementById('btn-batch-delete').textContent = n ? `批量删除 (${n})` : '批量删除';
+            document.getElementById('btn-batch-unbind').textContent = n ? `批量解绑 (${n})` : '批量解绑';
+            // 选择摘要浮条
+            const bar = document.getElementById('batch-bar');
+            const summary = document.getElementById('selected-summary');
+            if (n > 0) {
+                bar.classList.add('show');
+                summary.classList.add('show');
+                document.getElementById('sel-count').textContent = n;
+                summary.textContent = `已选 ${n} 台设备`;
+            } else {
+                bar.classList.remove('show');
+                summary.classList.remove('show');
+            }
+        }
+
+        // ===== 批量解绑 =====
+        function openBatchUnbind() {
+            if (!selectedIds.size) return;
+            document.getElementById('batch-unbind-count').textContent = selectedIds.size;
+            document.getElementById('batch-unbind-modal').classList.add('show');
+        }
+
+        async function submitBatchUnbind() {
+            const ids = [...selectedIds];
+            const res = await fetch('/admin/api/devices/batch-unbind', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ids})
+            });
+            const json = await res.json();
+            if (json.success) {
+                const skipped = json.failed ? json.failed.length : 0;
+                toast(skipped ? `解绑 ${json.unbound_count} 台，跳过 ${skipped} 台` : `批量解绑成功（${json.unbound_count} 台）`);
+                closeModal('batch-unbind-modal');
+                clearSelection();
+                loadDevices();
+            } else {
+                toast(json.error || '批量解绑失败', false);
+            }
+        }
+
+        // ===== 批量删除 =====
+        function openBatchDelete() {
+            if (!selectedIds.size) return;
+            document.getElementById('batch-delete-count').textContent = selectedIds.size;
+            document.getElementById('batch-delete-modal').classList.add('show');
+        }
+
+        async function submitBatchDelete() {
+            const ids = [...selectedIds];
+            const res = await fetch('/admin/api/devices/batch-delete', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ids})
+            });
+            const json = await res.json();
+            if (json.success) {
+                const cloudFail = json.cloud ? json.cloud.filter(c => !c.cloud_deleted).length : 0;
+                let msg = `已删除 ${json.deleted_count} 台`;
+                if (json.failed && json.failed.length) msg += `，失败 ${json.failed.length} 台`;
+                if (cloudFail) msg += `，${cloudFail} 台云端删除失败`;
+                toast(msg);
+                closeModal('batch-delete-modal');
+                clearSelection();
+                loadDevices();
+            } else {
+                toast(json.error || '批量删除失败', false);
+            }
+        }
+
+        function renderPager(total, page) {
+            const totalPages = Math.max(Math.ceil(total / pageSize), 1);
+            document.getElementById('page-info').textContent = `${page} / ${totalPages}`;
+            document.getElementById('btn-prev').disabled = page <= 1;
+            document.getElementById('btn-next').disabled = page >= totalPages;
+        }
+
+        function changePage(delta) {
+            currentPage = Math.max(currentPage + delta, 1);
+            loadDevices();
+        }
+
+        // ===== 改名 =====
+        function openRename(id) {
+            const d = currentDevices.find(x => x.id === id);
+            if (!d) return;
+            window._renameId = id;
+            document.getElementById('rename-target').innerHTML =
+                `设备：<b>${esc(d.car_name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
+            document.getElementById('rename-input').value = d.car_name;
+            document.getElementById('rename-modal').classList.add('show');
+        }
+
+        async function submitRename() {
+            const name = document.getElementById('rename-input').value.trim();
+            if (!name) { toast('名称不能为空', false); return; }
+
+            const deviceId = window._renameId;
+            const res = await fetch(`/admin/api/devices/${deviceId}/rename`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({name})
+            });
+            const json = await res.json();
+            if (json.success) {
+                toast('改名成功');
+                closeModal('rename-modal');
+                loadDevices();
+            } else {
+                toast(json.error || '改名失败', false);
+            }
+        }
+
+        // ===== 删除 =====
+        function openDelete(id) {
+            const d = currentDevices.find(x => x.id === id);
+            if (!d) return;
+            document.getElementById('delete-target').innerHTML =
+                `<b>${esc(d.car_name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
+            window._deleteId = id;
+            document.getElementById('delete-modal').classList.add('show');
+        }
+
+        async function submitDelete() {
+            const deviceId = window._deleteId;
+            const res = await fetch(`/admin/api/devices/${deviceId}`, {method: 'DELETE'});
+            const json = await res.json();
+            if (json.success) {
+                toast(json.cloud_deleted ? '已删除（含云端）' : '本地已删除，云端删除失败（可手动清理）');
+                closeModal('delete-modal');
+                loadDevices();
+            } else {
+                toast(json.error || '删除失败', false);
+            }
+        }
+
+        // ===== 解绑 =====
+        async function unbindDevice(id) {
+            if (!confirm('确定解除该设备的绑定关系？')) return;
+            const res = await fetch(`/admin/api/devices/${id}/unbind`, {method: 'POST'});
+            const json = await res.json();
+            if (json.success) {
+                toast('解绑成功');
+                loadDevices();
+            } else {
+                toast(json.error || '解绑失败', false);
+            }
+        }
+
+        // ===== 绑定 =====
+        async function openBindModal() {
+            // 拉取全部未绑定设备填充下拉框
+            const [r1, r2] = await Promise.all([
+                fetch('/admin/api/devices?type=1&page_size=100'),
+                fetch('/admin/api/devices?type=2&page_size=100')
+            ]);
+            const remotes = (await r1.json()).data || [];
+            const cars = (await r2.json()).data || [];
+
+            const fill = (sel, list) => {
+                document.getElementById(sel).innerHTML =
+                    `<option value="">-- 选择${sel === 'bind-remote' ? '遥控器' : '小车'} --</option>` +
+                    list.filter(d => !d.is_bound)
+                        .map(d => `<option value="${d.id}">${esc(d.car_name)} (${esc(d.device_name)})</option>`).join('');
+            };
+            fill('bind-remote', remotes);
+            fill('bind-car', cars);
+            document.getElementById('bind-modal').classList.add('show');
+        }
+
+        async function submitBind() {
+            const remoteId = document.getElementById('bind-remote').value;
+            const carId = document.getElementById('bind-car').value;
+            if (!remoteId || !carId) { toast('请选择遥控器和小车', false); return; }
+
+            const res = await fetch('/admin/api/devices/bind', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({remote_id: Number(remoteId), car_id: Number(carId)})
+            });
+            const json = await res.json();
+            if (json.success) {
+                toast('绑定成功');
+                closeModal('bind-modal');
+                loadDevices();
+            } else {
+                toast(json.error || '绑定失败', false);
+            }
+        }
+
+        document.getElementById('filter-type').onchange = () => { currentPage = 1; loadDevices(); };
+        document.getElementById('filter-bound').onchange = loadDevices;
+        document.getElementById('filter-online').onchange = loadDevices;
+        // 30 秒自动刷新（在线状态由 AMQP 订阅实时更新）
+        setInterval(loadDevices, 30000);
+        let debounceTimer;
+        document.getElementById('keyword').oninput = () => {
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(() => { currentPage = 1; loadDevices(); }, 350);
+        };
+
+        loadDevices();
+    </script>
+</body>
+</html>

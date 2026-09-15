@@ -69,6 +69,13 @@ void bsp_motor_set_dir(motor_id_t id, motor_dir_t dir);
 void bsp_motor_run(motor_id_t id, motor_dir_t dir, uint8_t speed);
 
 /**
+ * @brief 带符号速度控制单个电机
+ * @param speed -255~255: 正值正转, 负值反转, 0 停止(自动钳位)
+ * @note  换向前会先切断 PWM, 避免大电流突变
+ */
+void bsp_motor_set(motor_id_t id, int speed);
+
+/**
  * @brief 整车运动控制
  * @param dir   前进/后退/左转/右转/停止
  * @param speed 0~255

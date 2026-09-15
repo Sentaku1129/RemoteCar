@@ -1,0 +1,207 @@
+import functools
+
+from app.database import DeviceDatabase
+from app.aliyun import AliMQTT
+from app.amqp import DeviceStatusSubscriber
+from app.admin import admin_bp
+from app.logger import setup_logging, get_logger
+from app.config import settings
+import flask
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+setup_logging(log_file=settings.LOG_FILE, level=settings.LOG_LEVEL)
+logger = get_logger("server")
+
+
+def require_api_key(view):
+    """业务接口鉴权：校验 X-Api-Key，未配置 API_KEY 时跳过"""
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        configured = settings.API_KEY
+        if configured:
+            provided = flask.request.headers.get("X-Api-Key", "")
+            if provided != configured:
+                logger.warning("API Key 校验失败: %s %s (IP: %s)",
+                               flask.request.method, flask.request.path,
+                               flask.request.remote_addr)
+                return flask.jsonify({
+                    "success": False,
+                    "error": "无效的 API Key"
+                }), 401
+        return view(*args, **kwargs)
+    return wrapped
+
+
+class RemoteCarServer():
+    def __init__(self, host='localhost', port=5001):
+        logger.info("服务初始化: %s:%s", host, port)
+        self.database = DeviceDatabase(db_path=settings.DATABASE_PATH)
+        self.aliyun = AliMQTT()
+        self.app = flask.Flask(__name__)
+        # 反向代理（nginx/Cloudflare）后正确还原客户端真实 Host/协议，
+        # 否则重定向 Location 会生成 http://127.0.0.1/... 这类内网地址并被浏览器永久缓存（308）
+        self.app.wsgi_app = ProxyFix(self.app.wsgi_app, x_proto=1, x_host=1)
+        # /admin 与 /admin/ 均直接命中，避免 308 永久重定向被浏览器缓存
+        self.app.url_map.strict_slashes = False
+        self.register_routes()
+
+        self.subscriber = DeviceStatusSubscriber(self.database)
+        if settings.AMQP_ENABLED:
+            self.subscriber.start()
+        else:
+            logger.info("AMQP 订阅未启用（AMQP_ENABLED=false）")
+
+        self.app.run(host=host, port=port, debug=True, use_reloader=False)
+
+    def register_routes(self):
+        self.app.config["CAR_DATABASE"] = self.database
+        self.app.config["CAR_ALIMQTT"] = self.aliyun
+        self.app.secret_key = settings.FLASK_SECRET_KEY
+
+        self.app.route("/check_devices", methods=["GET", "POST"])(
+            require_api_key(self.check_devices))
+        self.app.route("/register_device", methods=["POST"])(
+            require_api_key(self.register_device))
+        self.app.route("/bind_device", methods=["POST"])(
+            require_api_key(self.bind_device))
+        self.app.route("/unbind_device", methods=["POST"])(
+            require_api_key(self.unbind_device))
+
+        self.app.register_blueprint(admin_bp)
+
+    def register_device(self):
+        try:
+            data = flask.request.get_json()
+            if not data:
+                return flask.jsonify({
+                    "success": False,
+                    "error": "缺少MAC地址"
+                })
+
+            device_mac = data.get("mac")
+            device_type = data.get("type")
+            if device_type not in [1, 2]:
+                device_type = 1
+            device_name = data.get("name")
+
+            response = self.database.get_devices(device_mac)
+            if response:
+                self.database.update_name(device_mac, device_type, device_name)
+                return flask.jsonify({
+                    "success": True,
+                    "data": response[0]
+                }), 200
+
+            response = self.aliyun.register_dev(
+                device_mac,
+                settings.ALI_IOT_INSTANCE_ID,
+                settings.ALI_PRODUCT_KEY
+            )
+            device_id = self.database.add_device(product_key=response["ProductKey"],
+                                                    device_name=response["DeviceName"],
+                                                    device_secret=response["DeviceSecret"],
+                                                    device_type=device_type,
+                                                    car_name=device_name)
+
+            if device_id > 0:
+                logger.info("设备入库正常: %s (ID: %s)", device_mac, device_id)
+            else:
+                logger.warning("设备入库异常: %s (ID: %s)", device_mac, device_id)
+            return flask.jsonify({
+                    "success": True,
+                    "data": {
+                        "DeviceName": response["DeviceName"],
+                        "DeviceSecret": response["DeviceSecret"],
+                        "ProductKey": response["ProductKey"],
+                    }
+                }), 200
+
+        except Exception as e:
+            logger.exception("register_device 异常")
+            return flask.jsonify({
+                "success": False,
+                "error": str(e)
+            }), 400
+
+    def bind_device(self):
+        try:
+            data = flask.request.get_json()
+            if not data:
+                return flask.jsonify({
+                    "success": False,
+                    "error": "No device data"
+                })
+
+            device_mac = data.get("mac")
+            bind_device = data.get("car")
+
+            response = self.database.bind_device(device_mac, bind_device)
+            if response:
+                return flask.jsonify({
+                    "success": True,
+                    "car": bind_device
+                })
+            return flask.jsonify({
+                "success": False,
+                "error": "valid device"
+            })
+        except Exception as e:
+            return flask.jsonify({
+                "success": False,
+                "error": str(e)
+            })
+
+    def unbind_device(self):
+        try:
+            data = flask.request.get_json()
+            if not data:
+                return flask.jsonify({
+                    "success": False,
+                    "error": "No device data"
+                })
+
+            device_mac = data.get("mac")
+            response = self.database.unbind_device(device_mac)
+            return flask.jsonify({
+                "success": True,
+                "car": response
+            })
+
+        except Exception as e:
+            return flask.jsonify({
+                "success": False,
+            })
+
+    def check_devices(self):
+        try:
+            device_list = self.database.check_devices(device_type=2)
+            if len(device_list) == 0:
+                return flask.jsonify({"success": True, "device_len": 0}), 200
+            else:
+                device_data = []
+                for device in device_list:
+                    device_data.append({
+                        # "product_key": device.get("product_key"),
+                        # "device_name": device.get("device_name"),
+                        # "device_secret": device.get("device_secret")
+                        "idx": device.get("id"),
+                        "mac": device.get("device_name"),
+                        "name": device.get("car_name"),
+                    })
+
+                return flask.jsonify({
+                    "success": True,
+                    "device_len": len(device_data),
+                    "data": device_data
+
+                }), 200
+        except Exception as e:
+            logger.exception("check_devices 异常")
+            return flask.jsonify({
+                "success": False,
+                "error": str(e)
+            }), 400
+
+
+if __name__ == '__main__':
+    server = RemoteCarServer(host="0.0.0.0", port=5001)

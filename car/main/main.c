@@ -22,6 +22,9 @@
 #include "bsp_dns.h"
 #include "bsp_http.h"
 #include "bsp_config.h"
+#include "bsp_motor.h"
+#include "bsp_servo.h"
+#include "bsp_light.h"
 #include "sign_api.h"
 
 bool g_wifi_connected = false;
@@ -33,6 +36,47 @@ bind_remote_dev_t g_bind_remote_dev = {.remote = {0}, .is_bind = false};
 dev_mqtt_t g_dev_mqtt = {0};
 esp_mqtt_client_handle_t g_mqtt_client = NULL;
 esp_timer_handle_t g_reset_timer = NULL;
+esp_timer_handle_t g_cmd_watchdog_timer = NULL;
+
+/* 失控保护: 3s 内未收到手柄指令自动停车 */
+#define CMD_WATCHDOG_TIMEOUT_US (3 * 1000000ULL)
+
+static void car_safe_stop(void)
+{
+    car_stop();
+    bsp_servo_set_angle(STEER_CENTER_ANGLE); /* 舵机回中 */
+
+    /* 车已停, 看门狗无需再触发 */
+    if (g_cmd_watchdog_timer != NULL)
+    {
+        esp_timer_stop(g_cmd_watchdog_timer);
+    }
+}
+
+static void cmd_watchdog_callback(void *arg)
+{
+    ESP_LOGW(__func__, "no ctrl cmd in 3s, auto stop car");
+    car_safe_stop();
+}
+
+static void cmd_watchdog_feed(void)
+{
+    if (g_cmd_watchdog_timer == NULL)
+    {
+        return;
+    }
+
+    /* 注意: esp_timer_start_once 对已 armed 的定时器会返回 ESP_ERR_INVALID_STATE,
+     * 且不会重置倒计时! 必须用 esp_timer_restart 才能重新计时 */
+    if (esp_timer_is_active(g_cmd_watchdog_timer))
+    {
+        esp_timer_restart(g_cmd_watchdog_timer, CMD_WATCHDOG_TIMEOUT_US);
+    }
+    else
+    {
+        esp_timer_start_once(g_cmd_watchdog_timer, CMD_WATCHDOG_TIMEOUT_US);
+    }
+}
 
 static esp_err_t check_sys_config(void)
 {
@@ -163,9 +207,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
     {
         g_wifi_con_status = 6;
         g_wifi_connected = false;
-        ESP_LOGI(__func__, "Wi-Fi disconnected, trying to reconnect...");
+        ESP_LOGW(__func__, "Wi-Fi disconnected, stop car & trying to reconnect...");
+        car_safe_stop(); /* WiFi 断开, 立即停车(失控保护) */
         esp_wifi_connect();
-        // STA_DISCONNECTED
+        // AP_STA_DISCONNECTED
     }
 }
 
@@ -468,6 +513,55 @@ static httpd_handle_t start_web_server(void)
     return server;
 }
 
+static void mqtt_joycon_process(cJSON *root, int code)
+{
+    cJSON *data_json = cJSON_GetObjectItem(root, "data");
+
+    switch (code)
+    {
+    case 101: /* 电机控制: {"code":101,"data":{"left":-255~255,"right":-255~255}} */
+    {
+        cJSON *left_json = cJSON_GetObjectItem(data_json, "left");
+        cJSON *right_json = cJSON_GetObjectItem(data_json, "right");
+
+        if (data_json == NULL || left_json == NULL || right_json == NULL)
+        {
+            ESP_LOGE(__func__, "motor ctrl json invalid, stop car");
+            car_stop();
+            break;
+        }
+
+        int left = left_json->valueint;
+        int right = right_json->valueint;
+
+        /* 钳位到 -255 ~ 255 (bsp_motor_set 内部也会钳位, 此处仅为了日志准确) */
+        ESP_LOGI(__func__, "motor ctrl: left=%d, right=%d", left, right);
+        bsp_motor_set(MOTOR_LEFT, left);
+        bsp_motor_set(MOTOR_RIGHT, right);
+
+        /* 收到有效电机指令, 喂看门狗 */
+        cmd_watchdog_feed();
+    }
+    break;
+
+    case 201: /* 灯光控制: {"code":201,"data":true/false} */
+    {
+        if (data_json == NULL)
+        {
+            ESP_LOGE(__func__, "light ctrl json invalid");
+            break;
+        }
+
+        bool on = cJSON_IsTrue(data_json);
+        bsp_light_set(on);
+    }
+    break;
+
+    default:
+        break;
+    }
+}
+
 void mqtt_event_process(const char *data)
 {
     cJSON *root = cJSON_Parse(data);
@@ -482,6 +576,13 @@ void mqtt_event_process(const char *data)
         {
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
+
+            /* 101(电机)/201(灯光) 为本地手柄控制指令 */
+            if (code == 101 || code == 201)
+            {
+                mqtt_joycon_process(root, code);
+            }
+
             switch (code)
             {
             case 200:
@@ -515,17 +616,19 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     {
     case MQTT_EVENT_CONNECTED:
     {
-        char mqtt_topic_cloud[64] = {0};
-        snprintf(mqtt_topic_cloud, sizeof(mqtt_topic_cloud), "%s/%s/user/get", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
-        ESP_LOGI(__func__, "topic is %s", mqtt_topic_cloud);
+        /* 手柄控制指令 topic: /ProductKey/DeviceName/user/joycon */
+        char mqtt_topic_joycon[64] = {0};
+        snprintf(mqtt_topic_joycon, sizeof(mqtt_topic_joycon), "%s/%s/user/joycon", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
+        ESP_LOGI(__func__, "subscribe topic: %s", mqtt_topic_joycon);
 
-        esp_mqtt_client_subscribe(g_mqtt_client, mqtt_topic_cloud, 1);
+        esp_mqtt_client_subscribe(g_mqtt_client, mqtt_topic_joycon, 1);
     }
     break;
 
     case MQTT_EVENT_DISCONNECTED:
     {
-        ESP_LOGI(__func__, "MQTT_EVENT_DISCONNECTED");
+        ESP_LOGW(__func__, "MQTT_EVENT_DISCONNECTED, stop car");
+        car_safe_stop(); /* MQTT 断开, 立即停车(失控保护) */
     }
     break;
 
@@ -762,6 +865,12 @@ void reset_timer_callback(void *arg)
 void app_main(void)
 {
     ESP_LOGI("FW", "Version: %s", Version);
+
+    /* 电机驱动初始化(5kHz/8bit PWM) + 转向舵机(50Hz) + 灯光继电器 */
+    bsp_motor_init();
+    bsp_servo_init();
+    bsp_light_init();
+
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -778,6 +887,13 @@ void app_main(void)
         .callback = reset_timer_callback,
     };
     esp_timer_create(&esp_timer_args, &g_reset_timer);
+
+    /* 指令看门狗: 3s 未收到手柄指令自动停车 */
+    esp_timer_create_args_t watchdog_timer_args = {
+        .callback = cmd_watchdog_callback,
+        .name = "cmd_watchdog",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&watchdog_timer_args, &g_cmd_watchdog_timer));
 
     ret = check_sys_config();
     if (ret == ESP_OK)

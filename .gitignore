@@ -1,4 +1,32 @@
+# ===== ESP-IDF 构建产物 =====
 build/
 dependencies.lock
-# .vscode/
-# .devcontainer
+managed_components/
+
+# ===== 敏感信息（严禁入库） =====
+.env
+
+# ===== Python（smart-car） =====
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+smart-car/data/
+smart-car/backups/
+smart-car/logs/
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+*.code-workspace
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ===== 临时文件 =====
+*.log
+*.tmp
+*.bak
+

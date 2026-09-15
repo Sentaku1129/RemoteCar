@@ -1,0 +1,9 @@
+Flask==3.1.0
+Werkzeug==3.1.8
+# Aliyun IoT SDK + sub-packages imported directly by code
+alibabacloud-iot20180120==5.1.0
+alibabacloud-credentials==1.0.11
+alibabacloud-tea-openapi==0.4.5
+alibabacloud-tea-util==0.3.15
+# AMQP STOMP client for device online/offline subscription
+stomp.py==8.1.0

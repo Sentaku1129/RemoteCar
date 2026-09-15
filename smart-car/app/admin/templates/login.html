@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>登录 - 智能小车管理后台</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+
+        body {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+        }
+
+        .login-box {
+            width: 380px;
+            padding: 40px 36px;
+            background: rgba(255, 255, 255, 0.08);
+            backdrop-filter: blur(12px);
+            border-radius: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+        }
+
+        .login-box h1 {
+            color: #fff;
+            font-size: 22px;
+            text-align: center;
+            margin-bottom: 8px;
+        }
+
+        .login-box .sub {
+            color: rgba(255, 255, 255, 0.55);
+            font-size: 13px;
+            text-align: center;
+            margin-bottom: 28px;
+        }
+
+        .field { margin-bottom: 18px; }
+
+        .field label {
+            display: block;
+            color: rgba(255, 255, 255, 0.8);
+            font-size: 13px;
+            margin-bottom: 6px;
+        }
+
+        .field input {
+            width: 100%;
+            padding: 11px 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: rgba(255, 255, 255, 0.07);
+            color: #fff;
+            font-size: 14px;
+            outline: none;
+            transition: border-color .2s;
+        }
+
+        .field input:focus { border-color: #4f8cff; }
+
+        .error-msg {
+            display: {{ 'block' if error else 'none' }};
+            background: rgba(239, 68, 68, 0.15);
+            color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.35);
+            padding: 10px 12px;
+            border-radius: 8px;
+            font-size: 13px;
+            margin-bottom: 18px;
+        }
+
+        button.btn-login {
+            width: 100%;
+            padding: 12px;
+            border: none;
+            border-radius: 8px;
+            background: linear-gradient(135deg, #4f8cff, #2563eb);
+            color: #fff;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: opacity .2s, transform .1s;
+        }
+
+        button.btn-login:hover { opacity: .92; }
+        button.btn-login:active { transform: scale(.98); }
+
+        .hint {
+            margin-top: 18px;
+            color: rgba(255, 255, 255, 0.4);
+            font-size: 12px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <form class="login-box" method="post" action="{{ url_for('admin.login_submit') }}">
+        <h1>智能小车管理后台</h1>
+        <p class="sub">Smart Car Admin</p>
+
+        {% if error %}
+        <div class="error-msg">{{ error }}</div>
+        {% endif %}
+
+        <div class="field">
+            <label for="username">用户名</label>
+            <input type="text" id="username" name="username" placeholder="请输入用户名" required autofocus>
+        </div>
+        <div class="field">
+            <label for="password">密码</label>
+            <input type="password" id="password" name="password" placeholder="请输入密码" required>
+        </div>
+
+        <button type="submit" class="btn-login">登 录</button>
+    </form>
+
+    <script>
+        // 挑战-响应登录：密码不出浏览器
+        // 1) GET  /admin/api/auth-challenge?username=xxx -> {nonce, salt, iterations}
+        // 2) digest = hex(PBKDF2-SHA256(username + ":" + password, salt, iterations))
+        // 3) POST /admin/api/login {username, nonce, digest}
+        //
+        // crypto.subtle 仅在安全上下文（HTTPS / localhost）可用；
+        // HTTP 环境下回退到下方纯 JS 实现（sha256 + hmac + pbkdf2）
+        function hexToBytes(hex) {
+            const out = new Uint8Array(hex.length / 2);
+            for (let i = 0; i < out.length; i++)
+                out[i] = parseInt(hex.substr(i * 2, 2), 16);
+            return out;
+        }
+
+        function bytesToHex(bytes) {
+            return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        // SHA-256 纯 JS 实现（同步，仅登录时使用，10 万次迭代约 1~2 秒）
+        function sha256Bytes(msgBytes) {
+            const K = [
+                0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+                0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+                0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+                0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+                0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+                0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+                0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+                0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+            const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+            const msg = Array.from(msgBytes);
+            const bitLen = msg.length * 8;
+            msg.push(0x80);
+            while (msg.length % 64 !== 56) msg.push(0);
+            for (let i = 7; i >= 0; i--) msg.push((bitLen / Math.pow(2, i * 8)) & 0xff);
+
+            const w = new Array(64);
+            const rr = (x, n) => (x >>> n) | (x << (32 - n));
+            for (let off = 0; off < msg.length; off += 64) {
+                for (let i = 0; i < 16; i++)
+                    w[i] = (msg[off + i * 4] << 24) | (msg[off + i * 4 + 1] << 16) |
+                           (msg[off + i * 4 + 2] << 8) | msg[off + i * 4 + 3];
+                for (let i = 16; i < 64; i++) {
+                    const s0 = rr(w[i-15],7) ^ rr(w[i-15],18) ^ (w[i-15] >>> 3);
+                    const s1 = rr(w[i-2],17) ^ rr(w[i-2],19) ^ (w[i-2] >>> 10);
+                    w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0;
+                }
+                let [a,b,c,d,e,f,g,h] = H;
+                for (let i = 0; i < 64; i++) {
+                    const S1 = rr(e,6) ^ rr(e,11) ^ rr(e,25);
+                    const ch = (e & f) ^ (~e & g);
+                    const t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+                    const S0 = rr(a,2) ^ rr(a,13) ^ rr(a,22);
+                    const maj = (a & b) ^ (a & c) ^ (b & c);
+                    const t2 = (S0 + maj) | 0;
+                    h = g; g = f; f = e; e = (d + t1) | 0;
+                    d = c; c = b; b = a; a = (t1 + t2) | 0;
+                }
+                H[0] = (H[0]+a)|0; H[1] = (H[1]+b)|0; H[2] = (H[2]+c)|0; H[3] = (H[3]+d)|0;
+                H[4] = (H[4]+e)|0; H[5] = (H[5]+f)|0; H[6] = (H[6]+g)|0; H[7] = (H[7]+h)|0;
+            }
+            const out = new Uint8Array(32);
+            for (let i = 0; i < 8; i++) {
+                out[i*4]   = H[i] >>> 24; out[i*4+1] = H[i] >>> 16;
+                out[i*4+2] = H[i] >>> 8;  out[i*4+3] = H[i] & 0xff;
+            }
+            return out;
+        }
+
+        function hmacSha256(keyBytes, msgBytes) {
+            const block = 64;
+            let key = Array.from(keyBytes);
+            if (key.length > block) key = Array.from(sha256Bytes(keyBytes));
+            while (key.length < block) key.push(0);
+            const oKey = key.map(b => b ^ 0x5c), iKey = key.map(b => b ^ 0x36);
+            const inner = sha256Bytes(iKey.concat(Array.from(msgBytes)));
+            return sha256Bytes(oKey.concat(Array.from(inner)));
+        }
+
+        function pbkdf2Sha256Js(password, saltBytes, iterations) {
+            // 单块 PBKDF2（dkLen=32 <= hLen=32）：password 是 HMAC 的 key，盐是 message
+            const pwdBytes = Array.from(new TextEncoder().encode(password));
+            const U1 = hmacSha256(pwdBytes, Array.from(saltBytes).concat([0, 0, 0, 1]));
+            let t = Array.from(U1), u = Array.from(U1);
+            for (let i = 1; i < iterations; i++) {
+                u = Array.from(hmacSha256(pwdBytes, u));
+                for (let j = 0; j < t.length; j++) t[j] ^= u[j];
+            }
+            return new Uint8Array(t);
+        }
+
+        async function pbkdf2Hex(text, saltHex, iterations) {
+            const saltBytes = hexToBytes(saltHex);
+            if (window.crypto && window.crypto.subtle) {
+                const key = await crypto.subtle.importKey(
+                    'raw', new TextEncoder().encode(text), 'PBKDF2', false, ['deriveBits']);
+                const bits = await crypto.subtle.deriveBits(
+                    {name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations: iterations},
+                    key, 256);
+                return bytesToHex(new Uint8Array(bits));
+            }
+            // HTTP 环境回退：纯 JS 实现
+            return bytesToHex(pbkdf2Sha256Js(text, saltBytes, iterations));
+        }
+
+        document.querySelector('form').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+            const btn = document.querySelector('.btn-login');
+            btn.disabled = true;
+            btn.textContent = '登录中...';
+
+            try {
+                // 1. 获取挑战
+                const res = await fetch(`/admin/api/auth-challenge?username=${encodeURIComponent(username)}`);
+                const challenge = await res.json();
+                if (!challenge.success) throw new Error(challenge.error || '获取挑战失败');
+
+                // 2. 本地派生摘要（明文密码不离开浏览器）
+                const digest = await pbkdf2Hex(
+                    `${username}:${password}`, challenge.salt, challenge.iterations);
+
+                // 3. 提交摘要
+                const loginRes = await fetch('/admin/api/login', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({username, nonce: challenge.nonce, digest})
+                });
+                const loginJson = await loginRes.json();
+                if (loginJson.success) {
+                    const next = new URLSearchParams(location.search).get('next');
+                    location.href = (next && next.startsWith('/')) ? next : '/admin/';
+                    return;
+                }
+                alert(loginJson.error || '登录失败');
+            } catch (err) {
+                alert('登录异常: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '登 录';
+            }
+        });
+    </script>
+</body>
+</html>

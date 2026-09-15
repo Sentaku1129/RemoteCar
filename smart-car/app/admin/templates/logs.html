@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>操作日志 - 智能小车管理后台</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+        body { background: #f0f2f5; min-height: 100vh; }
+
+        .topbar {
+            background: #fff; padding: 0 28px; height: 56px;
+            display: flex; align-items: center; justify-content: space-between;
+            box-shadow: 0 1px 4px rgba(0,0,0,.08);
+            position: sticky; top: 0; z-index: 10;
+        }
+        .topbar .brand { font-size: 17px; font-weight: 700; color: #1f2937; }
+        .topbar nav a {
+            color: #4b5563; text-decoration: none; margin-left: 22px; font-size: 14px;
+            padding: 6px 2px; border-bottom: 2px solid transparent;
+        }
+        .topbar nav a:hover, .topbar nav a.active { color: #2563eb; border-bottom-color: #2563eb; }
+        .topbar .user-box { display: flex; align-items: center; gap: 12px; }
+        .topbar .user-box span { color: #6b7280; font-size: 14px; }
+        .topbar .user-box a { color: #ef4444; text-decoration: none; font-size: 14px; }
+
+        .container { max-width: 1100px; margin: 24px auto; padding: 0 20px; }
+
+        table.card {
+            width: 100%; border-collapse: collapse; background: #fff;
+            border-radius: 12px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+        }
+        table.card th {
+            background: #f9fafb; color: #6b7280; font-size: 13px; font-weight: 600;
+            text-align: left; padding: 12px 16px; border-bottom: 1px solid #e5e7eb;
+        }
+        table.card td {
+            padding: 12px 16px; font-size: 14px; color: #374151;
+            border-bottom: 1px solid #f3f4f6;
+        }
+        table.card tr:hover td { background: #f9fafb; }
+
+        .tag {
+            display: inline-block; padding: 3px 10px; border-radius: 999px;
+            font-size: 12px; font-weight: 600;
+        }
+        .tag-login  { background: #dbeafe; color: #1d4ed8; }
+        .tag-rename { background: #f0fdf4; color: #16a34a; }
+        .tag-bind   { background: #ede9fe; color: #7c3aed; }
+        .tag-unbind { background: #fef3c7; color: #d97706; }
+        .tag-delete { background: #fef2f2; color: #dc2626; }
+
+        .pager {
+            display: flex; align-items: center; justify-content: flex-end;
+            gap: 8px; margin-top: 16px;
+        }
+        .pager button {
+            padding: 7px 14px; border: 1px solid #d1d5db; background: #fff;
+            border-radius: 7px; font-size: 13px; cursor: pointer; color: #374151;
+        }
+        .pager button:disabled { opacity: .45; cursor: not-allowed; }
+        .pager .page-info { color: #6b7280; font-size: 13px; }
+
+        .empty {
+            background: #fff; border-radius: 12px; padding: 60px 0; text-align: center;
+            color: #9ca3af; font-size: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+        }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <div class="brand">智能小车管理后台</div>
+        <nav>
+            <a href="{{ url_for('admin.dashboard') }}">设备总览</a>
+            <a href="{{ url_for('admin.devices_page') }}">设备管理</a>
+            <a href="{{ url_for('admin.logs_page') }}" class="active">操作日志</a>
+        </nav>
+        <div class="user-box">
+            <span>admin</span>
+            <a href="{{ url_for('admin.logout') }}">退出</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <table class="card" id="log-table">
+            <thead>
+                <tr>
+                    <th style="width:60px">ID</th>
+                    <th style="width:90px">操作人</th>
+                    <th style="width:100px">动作</th>
+                    <th>目标</th>
+                    <th>详情</th>
+                    <th style="width:130px">IP</th>
+                    <th style="width:170px">时间</th>
+                </tr>
+            </thead>
+            <tbody id="log-tbody"></tbody>
+        </table>
+        <div class="empty" id="empty-box" style="display:none">暂无操作记录</div>
+
+        <div class="pager">
+            <button id="btn-prev" onclick="changePage(-1)">上一页</button>
+            <span class="page-info" id="page-info">1 / 1</span>
+            <button id="btn-next" onclick="changePage(1)">下一页</button>
+        </div>
+    </div>
+
+    <script>
+        let currentPage = 1;
+        const pageSize = 50;
+
+        function esc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g,
+                c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        const ACTION_LABELS = {
+            login:   ['登录', 'tag-login'],
+            rename:  ['改名', 'tag-rename'],
+            bind:    ['绑定', 'tag-bind'],
+            unbind:  ['解绑', 'tag-unbind'],
+            delete:  ['删除', 'tag-delete'],
+        };
+
+        async function loadLogs() {
+            try {
+                const res = await fetch(`/admin/api/logs?page=${currentPage}&page_size=${pageSize}`);
+                if (res.status === 401) { location.href = '/admin/login'; return; }
+                const json = await res.json();
+                if (!json.success) return;
+
+                const tbody = document.getElementById('log-tbody');
+                const table = document.getElementById('log-table');
+                const empty = document.getElementById('empty-box');
+
+                if (!json.data.length) {
+                    table.style.display = 'none';
+                    empty.style.display = 'block';
+                } else {
+                    table.style.display = '';
+                    empty.style.display = 'none';
+                    tbody.innerHTML = json.data.map(l => {
+                        const [label, cls] = ACTION_LABELS[l.action] || [l.action, 'tag-login'];
+                        return `<tr>
+                            <td>${l.id}</td>
+                            <td>${esc(l.operator)}</td>
+                            <td><span class="tag ${cls}">${esc(label)}</span></td>
+                            <td>${esc(l.target || '—')}</td>
+                            <td>${esc(l.detail || '—')}</td>
+                            <td><span style="font-family:Consolas,monospace;font-size:13px;">${esc(l.ip || '—')}</span></td>
+                            <td>${esc((l.created_at || '').slice(0, 19))}</td>
+                        </tr>`;
+                    }).join('');
+                }
+
+                const totalPages = Math.max(Math.ceil(json.total / pageSize), 1);
+                document.getElementById('page-info').textContent = `${json.page} / ${totalPages}`;
+                document.getElementById('btn-prev').disabled = json.page <= 1;
+                document.getElementById('btn-next').disabled = json.page >= totalPages;
+            } catch (e) {
+                console.error('加载日志失败:', e);
+            }
+        }
+
+        function changePage(delta) {
+            currentPage = Math.max(currentPage + delta, 1);
+            loadLogs();
+        }
+
+        loadLogs();
+    </script>
+</body>
+</html>

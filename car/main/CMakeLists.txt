@@ -1,4 +1,4 @@
-set(COMPONENT_SRCS "bsp_dns.c" "bsp_http.c" "main.c")
+set(COMPONENT_SRCS "bsp_dns.c" "bsp_http.c" "bsp_motor.c" "bsp_servo.c" "bsp_light.c" "main.c")
 
 set(RES_FILES
     "res/root.html"

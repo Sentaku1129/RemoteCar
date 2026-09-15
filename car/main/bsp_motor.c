@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "bsp_servo.h"
 
 static const char *TAG = "bsp_motor";
 
@@ -97,15 +98,11 @@ void bsp_motor_init(void)
             .timer_sel = LEDC_TIMER_0,
             .intr_type = LEDC_INTR_DISABLE,
             .gpio_num = s_en_gpio[i],
-            /* 修正 GPIO 枚举类型 */
-            .speed_mode = LEDC_LOW_SPEED_MODE,
             .duty = 0, /* 占空比 0 -> 电机不转 */
             .hpoint = 0,
         };
         ESP_ERROR_CHECK(ledc_channel_config(&ledc_channel));
     }
-
-    (void)pin_mask;
 
     s_motor_inited = true;
     ESP_LOGI(TAG, "L298N motor init ok: IN=%d/%d/%d/%d, ENA=%d(PWM0), ENB=%d(PWM1) @%dHz/%dbit",
@@ -120,10 +117,7 @@ void bsp_motor_set_speed(motor_id_t id, uint8_t speed)
         return;
     }
 
-    if (speed > MOTOR_PWM_DUTY_MAX)
-    {
-        speed = MOTOR_PWM_DUTY_MAX;
-    }
+    /* speed 为 uint8_t, 上限即 MOTOR_PWM_DUTY_MAX(255), 无需再钳位 */
 
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, s_en_channel[id], speed));
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, s_en_channel[id]));
@@ -157,37 +151,91 @@ void bsp_motor_run(motor_id_t id, motor_dir_t dir, uint8_t speed)
     bsp_motor_set_speed(id, speed);  /* 再给速度 */
 }
 
+void bsp_motor_set(motor_id_t id, int speed)
+{
+    if (id >= MOTOR_ID_MAX)
+    {
+        return;
+    }
+
+    /* 钳位到 -255 ~ 255 */
+    if (speed > MOTOR_PWM_DUTY_MAX)
+    {
+        speed = MOTOR_PWM_DUTY_MAX;
+    }
+    else if (speed < -MOTOR_PWM_DUTY_MAX)
+    {
+        speed = -MOTOR_PWM_DUTY_MAX;
+    }
+
+    motor_dir_t dir;
+    uint8_t duty;
+
+    if (speed > 0)
+    {
+        dir = MOTOR_DIR_FORWARD;
+        duty = (uint8_t)speed;
+    }
+    else if (speed < 0)
+    {
+        dir = MOTOR_DIR_BACKWARD;
+        duty = (uint8_t)(-speed);
+    }
+    else
+    {
+        dir = MOTOR_DIR_STOP;
+        duty = 0;
+    }
+
+    /* 先把占空比归零再切换方向, 避免正反转瞬间桥臂直通风险/大电流冲击 */
+    bsp_motor_set_speed(id, 0);
+    motor_dir_gpio_write(id, dir);
+    if (duty > 0)
+    {
+        bsp_motor_set_speed(id, duty);
+    }
+}
+
 void car_run(car_dir_t dir, uint8_t speed)
 {
+    /* 后驱车: 两个后轮同向转动, 转向由舵机完成 */
+    motor_dir_t wheel_dir = MOTOR_DIR_STOP;
+
     switch (dir)
     {
     case CAR_DIR_FORWARD:
-        bsp_motor_run(MOTOR_LEFT, MOTOR_DIR_FORWARD, speed);
-        bsp_motor_run(MOTOR_RIGHT, MOTOR_DIR_FORWARD, speed);
+    case CAR_DIR_LEFT:      /* 舵机打左舵, 后轮仍前进 */
+    case CAR_DIR_RIGHT:     /* 舵机打右舵, 后轮仍前进 */
+        wheel_dir = MOTOR_DIR_FORWARD;
         break;
 
     case CAR_DIR_BACKWARD:
-        bsp_motor_run(MOTOR_LEFT, MOTOR_DIR_BACKWARD, speed);
-        bsp_motor_run(MOTOR_RIGHT, MOTOR_DIR_BACKWARD, speed);
-        break;
-
-    case CAR_DIR_LEFT:
-        /* 差速转向: 左轮后退, 右轮前进 */
-        bsp_motor_run(MOTOR_LEFT, MOTOR_DIR_BACKWARD, speed);
-        bsp_motor_run(MOTOR_RIGHT, MOTOR_DIR_FORWARD, speed);
-        break;
-
-    case CAR_DIR_RIGHT:
-        /* 差速转向: 左轮前进, 右轮后退 */
-        bsp_motor_run(MOTOR_LEFT, MOTOR_DIR_FORWARD, speed);
-        bsp_motor_run(MOTOR_RIGHT, MOTOR_DIR_BACKWARD, speed);
+        wheel_dir = MOTOR_DIR_BACKWARD;
         break;
 
     case CAR_DIR_STOP:
     default:
-        car_stop();
+        wheel_dir = MOTOR_DIR_STOP;
+        speed = 0;
         break;
     }
+
+    /* 转向舵机 */
+    switch (dir)
+    {
+    case CAR_DIR_LEFT:
+        bsp_servo_set_angle(STEER_LEFT_ANGLE);
+        break;
+    case CAR_DIR_RIGHT:
+        bsp_servo_set_angle(STEER_RIGHT_ANGLE);
+        break;
+    default: /* FORWARD/BACKWARD/STOP 均回中 */
+        bsp_servo_set_angle(STEER_CENTER_ANGLE);
+        break;
+    }
+
+    bsp_motor_run(MOTOR_LEFT, wheel_dir, speed);
+    bsp_motor_run(MOTOR_RIGHT, wheel_dir, speed);
 }
 
 void car_stop(void)

@@ -1,0 +1,518 @@
+import sqlite3
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from contextlib import contextmanager
+from queue import Queue, Empty
+
+from app.logger import get_logger
+
+logger = get_logger("database")
+
+
+class DeviceDatabase:
+    """IoT 设备数据库管理类"""
+
+    def __init__(self, db_path: str = "remote_car.db", pool_size: int = 10):
+        self.db_path = db_path
+
+        # 确保数据目录存在（data/xxx.db）
+        parent = Path(self.db_path).parent
+        if str(parent) not in ("", "."):
+            parent.mkdir(parents=True, exist_ok=True)
+
+        self.pool_size = pool_size
+        self.pool = Queue(maxsize=pool_size)
+
+        for _ in range(pool_size):
+            self.pool.put(self._new_conn())
+
+        self.init_database()
+
+    def _new_conn(self) -> sqlite3.Connection:
+        """创建池连接：check_same_thread=False 允许跨线程，timeout 为抢锁等待时间"""
+        conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                               timeout=30, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    @contextmanager
+    def connection(self):
+        """
+        连接上下文管理器：显式事务，异常回滚，连接必归还。
+
+        BEGIN IMMEDIATE 在事务开始即取写锁：
+        一 方面避免「先 SELECT 后 UPDATE」升级锁时通不过 busy 等待直接报 locked，
+        另一方面并发写在此排队而非冲突。
+        """
+        conn = self.pool.get()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn.cursor()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.pool.put(conn)
+
+    def init_database(self):
+        """初始化数据库，创建表"""
+        self.conn = self._new_conn()
+        cursor = self.conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+
+        # 创建设备信息表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_key VARCHAR(50) NOT NULL,
+                device_name VARCHAR(100) NOT NULL,
+                device_secret VARCHAR(100) NOT NULL,
+                remote VARCHAR(50) default NULL,
+                car_name VARCHAR(100) default "DEFAULT",
+                type INTEGER NOT NULL,
+                status VARCHAR(20) DEFAULT 'active',
+                is_online INTEGER DEFAULT 0,
+                last_seen_at TIMESTAMP DEFAULT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(product_key, device_name)
+            )
+        ''')
+
+        # 已有库升级：补充 is_online / last_seen_at 列（幂等，列已存在时忽略）
+        for upgrade_sql in (
+            "ALTER TABLE devices ADD COLUMN is_online INTEGER DEFAULT 0",
+            "ALTER TABLE devices ADD COLUMN last_seen_at TIMESTAMP DEFAULT NULL",
+        ):
+            try:
+                cursor.execute(upgrade_sql)
+            except sqlite3.OperationalError:
+                pass  # 列已存在
+
+        # 管理操作审计日志表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS admin_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operator VARCHAR(50) NOT NULL,
+                action VARCHAR(50) NOT NULL,
+                target VARCHAR(100),
+                detail TEXT,
+                ip VARCHAR(50),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_admin_logs_created
+            ON admin_logs(created_at)
+        ''')
+
+        # 创建索引以提高查询性能
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_device_name
+            ON devices(device_name)
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_product_key
+            ON devices(product_key)
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_type
+            ON devices(type)
+        ''')
+
+        self.conn.commit()
+        self.conn.close()
+        self.conn = None
+        logger.info("数据库初始化完成: %s", self.db_path)
+
+    def add_device(self, product_key: str, device_name: str, device_secret: str, device_type: int, car_name: str) -> int:
+        """新增设备，返回插入 ID；重复插入返回 -1"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    INSERT INTO devices (product_key, device_name, device_secret, type, car_name)
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (product_key, device_name, device_secret, device_type, car_name))
+                device_id = cursor.lastrowid
+
+            logger.info("设备已添加: %s (ID: %s)", device_name, device_id)
+            return device_id
+
+        except sqlite3.IntegrityError:
+            logger.warning("设备已存在: %s", device_name)
+            return -1
+
+    def update_name(self, device_name: str, device_type, car_name: str):
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    UPDATE devices SET type = ?, car_name = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE device_name = ?
+                ''', (device_type, car_name, device_name))
+            return True
+
+        except Exception as e:
+            logger.error("数据库更新异常: %s", e)
+            raise
+
+    def bind_device(self, device_mac, bind_mac):
+        """业务绑定：双方存在且均未绑定时双向互指（防止静默覆盖已有绑定）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute("SELECT remote FROM devices WHERE device_name = ?", (device_mac,))
+                self_row = cursor.fetchone()
+                cursor.execute("SELECT remote FROM devices WHERE device_name = ?", (bind_mac,))
+                bind_row = cursor.fetchone()
+
+                # 任一设备不存在，或任一方已绑定，则拒绝
+                if self_row is None or bind_row is None:
+                    return None
+                if self_row["remote"] or bind_row["remote"]:
+                    return None
+
+                cursor.execute('''
+                    UPDATE devices SET remote = ?, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
+                ''', (bind_mac, device_mac))
+
+                cursor.execute('''
+                    UPDATE devices SET remote = ?, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
+                ''', (device_mac, bind_mac))
+
+            return bind_mac
+        except Exception as e:
+            logger.error("bind_device 异常: %s", e)
+            return None
+
+    def unbind_device(self, device_mac):
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT remote FROM devices WHERE device_name = ?
+                ''', (device_mac,))
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+                unbind_mac = row["remote"]
+
+                if unbind_mac:
+                    cursor.execute('''
+                        UPDATE devices SET remote = NULL, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
+                    ''', (device_mac,))
+
+                    cursor.execute('''
+                        UPDATE devices SET remote = NULL, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
+                    ''', (unbind_mac,))
+            return unbind_mac
+
+        except Exception as e:
+            logger.error("unbind_device 异常: %s", e)
+            return None
+
+    def check_devices(self, device_type: int) -> List[Dict[str, Any]]:
+        """按类型查询未绑定设备"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT * FROM devices WHERE type = ? AND remote IS NULL
+                ''', (device_type, ))
+                rows = cursor.fetchall()
+
+            devices = [dict(row) for row in rows]
+            logger.debug("找到 %d 个类型为 %s 的设备", len(devices), device_type)
+            return devices
+
+        except Exception as e:
+            logger.error("check_devices 查询错误: %s", e)
+            return []
+
+    def get_devices(self, mac: str):
+        """按 MAC 查询设备，返回阿里云三元组格式列表"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT product_key AS ProductKey,
+                    device_name AS DeviceName,
+                    device_secret AS DeviceSecret
+                    FROM devices WHERE device_name = ?
+                ''', (mac, ))
+                row = cursor.fetchall()
+
+            device = [dict(r) for r in row]
+            return device
+        except Exception as e:
+            logger.error("get_devices 异常: %s", e)
+            return None
+
+    def update_online_status(self, product_key: str, device_name: str, online: bool) -> bool:
+        """更新在线状态与 last_seen_at（由 AMQP 订阅回调驱动）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    UPDATE devices
+                    SET is_online = ?, last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    WHERE product_key = ? AND device_name = ?
+                ''', (1 if online else 0, product_key, device_name))
+                changed = cursor.rowcount > 0
+            if changed:
+                logger.info("设备状态更新: %s/%s -> %s", product_key, device_name,
+                            "上线" if online else "下线")
+            return changed
+        except Exception as e:
+            logger.error("update_online_status 异常: %s", e)
+            return False
+
+    def add_admin_log(self, operator: str, action: str, target: str = "",
+                      detail: str = "", ip: str = "") -> None:
+        """记录操作审计日志（失败不影响业务）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    INSERT INTO admin_logs (operator, action, target, detail, ip)
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (operator, action, target, detail, ip))
+        except Exception as e:
+            logger.error("add_admin_log 异常: %s", e)
+
+    def list_admin_logs(self, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
+        """分页查询审计日志"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute("SELECT COUNT(*) FROM admin_logs")
+                total = cursor.fetchone()[0]
+
+                offset = (max(page, 1) - 1) * page_size
+                cursor.execute('''
+                    SELECT * FROM admin_logs ORDER BY id DESC LIMIT ? OFFSET ?
+                ''', (page_size, offset))
+                rows = cursor.fetchall()
+
+            return {"total": total, "page": page, "page_size": page_size,
+                    "data": [dict(r) for r in rows]}
+        except Exception as e:
+            logger.error("list_admin_logs 异常: %s", e)
+            return {"total": 0, "page": page, "page_size": page_size, "data": []}
+
+    def list_devices(self, device_type: Optional[int] = None, keyword: str = "",
+                     page: int = 1, page_size: int = 20) -> Dict[str, Any]:
+        """分页查询设备列表，支持类型筛选与名称/MAC 模糊搜索"""
+        try:
+            with self.connection() as cursor:
+                where, params = [], []
+                if device_type in (1, 2):
+                    where.append("d.type = ?")
+                    params.append(device_type)
+                if keyword:
+                    where.append("(d.device_name LIKE ? OR d.car_name LIKE ?)")
+                    params.extend([f"%{keyword}%", f"%{keyword}%"])
+                where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+
+                cursor.execute(f"SELECT COUNT(*) FROM devices d {where_sql}", params)
+                total = cursor.fetchone()[0]
+
+                offset = (max(page, 1) - 1) * page_size
+                cursor.execute(f'''
+                    SELECT d.*, r.car_name AS remote_name
+                    FROM devices d
+                    LEFT JOIN devices r ON d.remote = r.device_name
+                    {where_sql}
+                    ORDER BY d.id DESC
+                    LIMIT ? OFFSET ?
+                ''', params + [page_size, offset])
+                rows = cursor.fetchall()
+
+            data = []
+            for row in rows:
+                d = dict(row)
+                d["is_bound"] = d.get("remote") is not None
+                data.append(d)
+            return {"total": total, "page": page, "page_size": page_size, "data": data}
+        except Exception as e:
+            logger.error("list_devices 查询错误: %s", e)
+            return {"total": 0, "page": page, "page_size": page_size, "data": []}
+
+    def get_device_detail(self, device_id: int) -> Optional[Dict[str, Any]]:
+        """按 ID 查询设备详情（含对端设备信息）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT d.*, r.car_name AS remote_name, r.type AS remote_type
+                    FROM devices d
+                    LEFT JOIN devices r ON d.remote = r.device_name
+                    WHERE d.id = ?
+                ''', (device_id,))
+                row = cursor.fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            logger.error("get_device_detail 查询错误: %s", e)
+            return None
+
+    def admin_rename_device(self, device_id: int, new_name: str) -> bool:
+        """管理员修改设备显示名称"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    UPDATE devices SET car_name = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                ''', (new_name, device_id))
+                changed = cursor.rowcount > 0
+            return changed
+        except Exception as e:
+            logger.error("admin_rename_device 错误: %s", e)
+            return False
+
+    def admin_delete_device(self, device_id: int) -> Optional[str]:
+        """删除设备（先解绑对端），返回被删设备的 MAC"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute("SELECT device_name, remote FROM devices WHERE id = ?", (device_id,))
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+
+                device_name, remote = row["device_name"], row["remote"]
+                if remote:
+                    # 同时清空对端设备的绑定
+                    cursor.execute("UPDATE devices SET remote = NULL WHERE device_name = ?", (remote,))
+                cursor.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+            return device_name
+        except Exception as e:
+            logger.error("admin_delete_device 错误: %s", e)
+            return None
+
+    def admin_bind_device(self, remote_id: int, car_id: int) -> Optional[str]:
+        """按 ID 绑定：要求一端遥控器一端小车且均未绑定，返回对端 MAC"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute("SELECT id, device_name, remote, type FROM devices WHERE id IN (?, ?)",
+                               (remote_id, car_id))
+                rows = cursor.fetchall()
+                if len(rows) != 2:
+                    return None
+
+                dev_map = {row["type"]: row for row in rows}
+                remote_dev = dev_map.get(1)   # 遥控器
+                car_dev = dev_map.get(2)      # 小车
+                if not remote_dev or not car_dev:
+                    return None
+                if remote_dev["remote"] or car_dev["remote"]:
+                    return None
+
+                cursor.execute("UPDATE devices SET remote = ? WHERE id = ?",
+                               (car_dev["device_name"], remote_id))
+                cursor.execute("UPDATE devices SET remote = ? WHERE id = ?",
+                               (remote_dev["device_name"], car_id))
+            return car_dev["device_name"]
+        except Exception as e:
+            logger.error("admin_bind_device 错误: %s", e)
+            return None
+
+    def admin_unbind_device(self, device_id: int) -> Optional[str]:
+        """管理员解绑：按 ID 解除双向绑定，返回对端 MAC"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute("SELECT device_name, remote FROM devices WHERE id = ?", (device_id,))
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+
+                device_name, remote = row["device_name"], row["remote"]
+                if remote:
+                    cursor.execute("UPDATE devices SET remote = NULL WHERE device_name = ?", (remote,))
+                cursor.execute("UPDATE devices SET remote = NULL WHERE id = ?", (device_id,))
+            return remote
+        except Exception as e:
+            logger.error("admin_unbind_device 错误: %s", e)
+            return None
+
+    def batch_delete_devices(self, device_ids: List[int]) -> Dict[str, Any]:
+        """批量删除（单事务原子）：返回 {deleted: [(id, mac)], failed: [{id, error}]}"""
+        deleted, failed = [], []
+        try:
+            with self.connection() as cursor:
+                for device_id in device_ids:
+                    cursor.execute("SELECT device_name, remote FROM devices WHERE id = ?", (device_id,))
+                    row = cursor.fetchone()
+                    if row is None:
+                        failed.append({"id": device_id, "error": "设备不存在"})
+                        continue
+
+                    device_name, remote = row["device_name"], row["remote"]
+                    if remote:
+                        cursor.execute("UPDATE devices SET remote = NULL WHERE device_name = ?", (remote,))
+                    cursor.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+                    deleted.append((device_id, device_name))
+        except Exception as e:
+            logger.error("batch_delete_devices 异常（事务回滚）: %s", e)
+            raise
+        return {"deleted": deleted, "failed": failed}
+
+    def batch_unbind_devices(self, device_ids: List[int]) -> Dict[str, Any]:
+        """批量解绑（单事务原子）：返回 {unbound: [(id, 对端MAC)], failed: [{id, error}]}"""
+        unbound, failed = [], []
+        try:
+            with self.connection() as cursor:
+                for device_id in device_ids:
+                    cursor.execute("SELECT remote FROM devices WHERE id = ?", (device_id,))
+                    row = cursor.fetchone()
+                    if row is None:
+                        failed.append({"id": device_id, "error": "设备不存在"})
+                        continue
+
+                    remote = row["remote"]
+                    if remote:
+                        cursor.execute("UPDATE devices SET remote = NULL WHERE device_name = ?", (remote,))
+                        cursor.execute("UPDATE devices SET remote = NULL WHERE id = ?", (device_id,))
+                        unbound.append((device_id, remote))
+                    else:
+                        failed.append({"id": device_id, "error": "未绑定"})
+        except Exception as e:
+            logger.error("batch_unbind_devices 异常（事务回滚）: %s", e)
+            raise
+        return {"unbound": unbound, "failed": failed}
+
+    def get_statistics(self) -> Dict[str, Any]:
+        """设备统计（总数/遥控器/小车/已绑定/在线）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT
+                        COUNT(*) AS total,
+                        SUM(CASE WHEN type = 1 THEN 1 ELSE 0 END) AS remotes,
+                        SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS cars,
+                        SUM(CASE WHEN remote IS NOT NULL THEN 1 ELSE 0 END) AS bound,
+                        SUM(CASE WHEN is_online = 1 THEN 1 ELSE 0 END) AS online
+                    FROM devices
+                ''')
+                row = cursor.fetchone()
+                return {
+                    "total": row["total"] or 0,
+                    "remotes": row["remotes"] or 0,
+                    "cars": row["cars"] or 0,
+                    "bound": row["bound"] or 0,
+                    "online": row["online"] or 0,
+                }
+        except Exception as e:
+            logger.error("get_statistics 错误: %s", e)
+            return {"total": 0, "remotes": 0, "cars": 0, "bound": 0, "online": 0}
+
+    def close(self):
+        if self.conn:
+            self.conn.close()
+            self.conn = None
+        # 归还并关闭池内全部连接
+        while True:
+            try:
+                self.pool.get_nowait().close()
+            except Empty:
+                break
+        logger.info("数据库已关闭")
+
+    def __del__(self):
+        """析构函数，确保连接关闭"""
+        self.close()
