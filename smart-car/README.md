@@ -134,7 +134,7 @@ python main.py
 
 ### 1. `main.py` — 服务入口（RemoteCarServer）
 
-组合 `DeviceDatabase`（数据层）与 `AliMQTT`（云端能力），通过 Flask 对外提供 4 个 HTTP 接口：
+组合 `DeviceDatabase`（数据层）与 `AliMQTT`（云端能力），通过 Flask 对外提供 5 个 HTTP 接口：
 
 | 路由 | 方法 | 功能 |
 | :--- | :--- | :--- |
@@ -142,12 +142,13 @@ python main.py
 | `/bind_device` | POST | 遥控器 ↔ 小车双向绑定 |
 | `/unbind_device` | POST | 解除绑定关系 |
 | `/check_devices` | GET / POST | 查询所有未绑定的小车（type=2） |
+| `/get_binddev` | GET / POST | 查询设备自身的绑定对端（固件上电调用，响应精简） |
 
 ### 2. `app/database.py` — 数据库管理（DeviceDatabase）
 
 - **连接池**：初始化时创建 `pool_size`（默认 10）个 SQLite 连接放入 `Queue`；每个线程通过 `threading.local` 绑定并复用一条连接（`get_conn()` / `release_conn()`）。
 - **建表**：`init_database()` 自动创建 `devices` 表及 `idx_device_name`、`idx_product_key`、`idx_type` 三个索引。
-- **数据操作**：`add_device`（新增，重复返回 -1）、`update_name`（更新类型与名称）、`bind_device` / `unbind_device`（双向绑定/解绑）、`check_devices`（按类型查询未绑定设备）、`get_devices`（按 MAC 查询，返回阿里云三元组格式）。
+- **数据操作**：`add_device`（新增，重复返回 -1）、`update_name`（更新类型与名称）、`bind_device` / `unbind_device`（双向绑定/解绑）、`check_devices`（按类型查询未绑定设备）、`get_devices`（按 MAC 查询，返回阿里云三元组格式）、`get_binddev`（按 MAC 查询绑定对端，LEFT JOIN 自关联，含名称/类型/在线状态）。
 
 #### `devices` 表结构
 
@@ -161,6 +162,8 @@ python main.py
 | `car_name` | VARCHAR(100) | 设备显示名称，默认 `DEFAULT` |
 | `type` | INTEGER | 设备类型：`1` = 遥控器，`2` = 小车（非法值按 1 处理） |
 | `status` | VARCHAR(20) | 设备状态，默认 `active` |
+| `is_online` | INTEGER | 在线状态（AMQP 订阅驱动），`0` 离线 / `1` 在线，旧库自动补列 |
+| `last_seen_at` | TIMESTAMP | 最近上下线时间，旧库自动补列 |
 | `created_at` / `updated_at` | TIMESTAMP | 创建 / 更新时间 |
 
 ### 3. `app/aliyun.py` — 阿里云 IoT 客户端（AliMQTT）
@@ -254,7 +257,7 @@ python main.py
 }
 ```
 
-**流程**：查库 → 已存在则 `update_name` 后返回；不存在则读取 `config.json`，调用阿里云 `RegisterDevice` 注册，将三元组写入 `devices` 表后返回。
+**流程**：查库 → 已存在则 `update_name` 后返回；不存在则调用阿里云 `RegisterDevice` 注册，将三元组写入 `devices` 表后返回。
 
 ### 2. 绑定设备 `POST /bind_device`
 
@@ -307,6 +310,36 @@ python main.py
   ]
 }
 ```
+
+### 5. 查询绑定对端 `GET|POST /get_binddev`
+
+固件上电时调用，查询自身的绑定对端 MAC。响应按固件协议精简设计（设备端 HTTP 缓冲仅 256 字节，不返回名称/在线状态等冗余字段）。
+
+**请求体（POST，复用注册 body 格式；GET 用 `?mac=`）：**
+
+```json
+{ "type": 2, "mac": "AABBCCDDEEFF", "name": "MyCar" }
+```
+
+**响应（已绑定）：**
+
+```json
+{ "success": true, "remote": "112233445566" }
+```
+
+**响应（未绑定）：**
+
+```json
+{ "success": true }
+```
+
+**响应（设备不存在）：**
+
+```json
+{ "success": false, "error": "设备不存在" }
+```
+
+> 固件拿到 `remote` 即恢复绑定关系，无需重新走绑定流程；`success:false` 时固件会清空本地绑定状态。
 
 ## 🔄 核心业务流程
 

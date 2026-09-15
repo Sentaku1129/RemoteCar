@@ -189,6 +189,37 @@ class DeviceDatabase:
             logger.error("bind_device 异常: %s", e)
             return None
 
+    def get_binddev(self, device_mac: str) -> Optional[Dict[str, Any]]:
+        """按 MAC 查询设备的绑定对端（含名称/类型/在线状态），未绑定 bound 为 None"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT d.device_name, d.car_name, d.type, d.is_online,
+                           r.device_name AS bound_mac, r.car_name AS bound_name,
+                           r.type AS bound_type, r.is_online AS bound_online
+                    FROM devices d
+                    LEFT JOIN devices r ON d.remote = r.device_name
+                    WHERE d.device_name = ?
+                ''', (device_mac,))
+                row = cursor.fetchone()
+            if row is None:
+                return None
+            return {
+                "mac": row["device_name"],
+                "name": row["car_name"],
+                "type": row["type"],
+                "is_online": row["is_online"],
+                "bound": None if not row["bound_mac"] else {
+                    "mac": row["bound_mac"],
+                    "name": row["bound_name"],
+                    "type": row["bound_type"],
+                    "is_online": row["bound_online"],
+                },
+            }
+        except Exception as e:
+            logger.error("get_binddev 异常: %s", e)
+            return None
+
     def unbind_device(self, device_mac):
         try:
             with self.connection() as cursor:

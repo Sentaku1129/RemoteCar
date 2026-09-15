@@ -750,7 +750,7 @@ static void get_bind_dev()
     char *resp = user_malloc(256, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const char *url = HTTPS_HOST "/get_binddev";
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddNumberToObject(root, "type", 1);
+    cJSON_AddNumberToObject(root, "type", 1);   // 1: 遥控器 2: 车
     cJSON_AddStringToObject(root, "mac", g_dev_config.dev_mac);
     cJSON_AddStringToObject(root, "name", g_dev_config.dev_name);
     char *body = cJSON_PrintUnformatted(root);

@@ -100,10 +100,9 @@ sequenceDiagram
 | `/check_devices` | GET/POST | 遥控端 | — | 查询所有未绑定小车（type=2），返回 `[{idx, mac, name}]` |
 | `/bind_device` | POST | 遥控端 | `{"mac": "...", "car": "..."}` | 绑定指定小车 |
 | `/unbind_device` | POST | 遥控端 | `{"mac": "..."}` | 解绑当前绑定小车 |
+| `/get_binddev` | GET/POST | 遥控端/小车端 | `{"mac": "..."}`（GET 用 `?mac=`） | 查询自身绑定对端；已绑定返回 `remote`，未绑定无字段，设备不存在 `success:false`（响应按固件 256 字节缓冲精简） |
 
 > 配置 `.env` 的 `API_KEY` 后，上表业务接口需携带请求头 `X-Api-Key`；未配置则放行（开发模式）。
-
-> 注：设备固件中还会调用 `/get_binddev`（上电查询自身绑定关系），当前 `main.py` 尚未注册该路由。
 
 ## 遥控端
 
@@ -319,7 +318,7 @@ flowchart TD
     B -- 是 --> H[STA 模式连接 WiFi]
     G --> H
     H --> I[get_device_info<br/>POST /register_device 获取三元组]
-    I --> J[get_bind_dev<br/>查询绑定关系]
+    I --> J[get_bind_dev<br/>POST /get_binddev 查询绑定对端<br/>已绑定→恢复 remote / 不存在→清空绑定]
     J --> K[连接阿里云 MQTT<br/>订阅 user/joycon topic]
     K --> L[进入遥控待命状态]
 ```

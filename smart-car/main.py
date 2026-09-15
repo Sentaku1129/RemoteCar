@@ -66,6 +66,8 @@ class RemoteCarServer():
             require_api_key(self.bind_device))
         self.app.route("/unbind_device", methods=["POST"])(
             require_api_key(self.unbind_device))
+        self.app.route("/get_binddev", methods=["GET", "POST"])(
+            require_api_key(self.get_binddev))
 
         self.app.register_blueprint(admin_bp)
 
@@ -118,6 +120,47 @@ class RemoteCarServer():
 
         except Exception as e:
             logger.exception("register_device 异常")
+            return flask.jsonify({
+                "success": False,
+                "error": str(e)
+            }), 400
+
+    def get_binddev(self):
+        """
+        查询设备的绑定对端（固件协议，响应必须精简：设备端 HTTP 缓冲仅 256 字节）。
+
+        请求: POST JSON {"type":1, "mac":"..", "name":".."}（固件复用注册 body）
+        响应: {"success":true, "remote":"对端MAC"}  已绑定（remote 为顶层字段）
+              {"success":true}                        未绑定
+              {"success":false}                       设备不存在（固件会清空绑定状态）
+        """
+        try:
+            if flask.request.method == "GET":
+                device_mac = flask.request.args.get("mac")
+            else:
+                data = flask.request.get_json(silent=True) or {}
+                device_mac = data.get("mac")
+
+            if not device_mac:
+                return flask.jsonify({
+                    "success": False,
+                    "error": "缺少MAC地址"
+                }), 400
+
+            result = self.database.get_binddev(device_mac)
+            if result is None:
+                return flask.jsonify({
+                    "success": False,
+                    "error": "设备不存在"
+                }), 200
+
+            resp = {"success": True}
+            if result["bound"]:
+                resp["remote"] = result["bound"]["mac"]
+            return flask.jsonify(resp), 200
+
+        except Exception as e:
+            logger.exception("get_binddev 异常")
             return flask.jsonify({
                 "success": False,
                 "error": str(e)
