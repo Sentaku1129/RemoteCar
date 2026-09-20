@@ -1,0 +1,827 @@
+openapi: 3.0.3
+info:
+  title: 智能小车服务端 API (Smart Car Server)
+  description: |
+    RemoteCar 智能小车后端服务接口文档。
+
+    **鉴权说明：**
+    - **业务接口**（`/register_device` 等 5 个，供 ESP32 固件调用）：服务端配置 `.env` 的 `API_KEY` 后，
+      需携带请求头 `X-Api-Key`；未配置则放行（开发模式）。
+    - **管理接口**（`/admin/api/*`）：基于 Cookie 会话鉴权，未登录返回 401。
+      先调 `POST /admin/api/login` 获取会话 Cookie，再携带该 Cookie 访问其余接口。
+
+    **设备类型定义：** `1` = 遥控器（joycon），`2` = 小车（car）。
+
+    **固件协议约束：** 设备端 HTTP 缓冲仅 256 字节，面向固件的接口响应均保持精简。
+  version: 1.2.0
+servers:
+  - url: https://smart-car.sentaku.trade
+    description: 生产环境
+  - url: http://localhost:5001
+    description: 本地开发
+
+tags:
+  - name: 业务接口-设备注册
+    description: 设备首次上电注册，获取阿里云 MQTT 三元组
+  - name: 业务接口-绑定管理
+    description: 遥控器与小车的绑定/解绑/查询
+  - name: 管理后台-认证
+    description: 管理后台登录（挑战-响应机制）
+  - name: 管理后台-设备管理
+    description: 设备列表/详情/改名/删除/绑定/云端状态
+  - name: 管理后台-统计与审计
+    description: 设备统计、操作审计日志
+
+paths:
+  /register_device:
+    post:
+      tags: [业务接口-设备注册]
+      operationId: registerDevice
+      summary: 设备注册
+      description: |
+        设备首次上电调用。若库中已存在该 MAC 则更新类型/名称并返回已有三元组；
+        不存在则调用阿里云 RegisterDevice 注册（以 MAC 作为 DeviceName），
+        三元组写入 devices 表后返回。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mac]
+              properties:
+                mac:
+                  type: string
+                  example: AABBCCDDEEFF
+                  description: 设备 MAC 地址（12 位十六进制）
+                type:
+                  type: integer
+                  enum: [1, 2]
+                  default: 1
+                  description: 设备类型，1=遥控器 2=小车；非法值按 1 处理
+                name:
+                  type: string
+                  maxLength: 15
+                  example: MyCar
+                  description: 设备显示名称
+      responses:
+        '200':
+          description: 注册成功（已注册设备返回原三元组）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Triplet'
+        '400':
+          description: 缺少参数或服务异常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /get_binddev:
+    get:
+      tags: [业务接口-绑定管理]
+      operationId: getBinddevByQuery
+      summary: 查询绑定对端（GET）
+      description: 固件上电时查询自身绑定对端 MAC。响应精简（固件 HTTP 缓冲仅 256 字节）。
+      parameters:
+        - name: mac
+          in: query
+          required: true
+          schema: { type: string }
+          example: AABBCCDDEEFF
+      responses:
+        '200':
+          description: 已绑定 / 未绑定 / 设备不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BinddevResult'
+    post:
+      tags: [业务接口-绑定管理]
+      operationId: getBinddev
+      summary: 查询绑定对端（POST，固件使用）
+      description: |
+        固件复用注册 body 格式。三种响应：
+        - 已绑定：`{"success":true,"remote":"对端MAC"}`（remote 为顶层字段）
+        - 未绑定：`{"success":true}`（无 remote 字段）
+        - 设备不存在：`{"success":false,"error":"设备不存在"}`（固件会清空本地绑定状态）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mac]
+              properties:
+                mac:
+                  type: string
+                  example: AABBCCDDEEFF
+                type:
+                  type: integer
+                  enum: [1, 2]
+                  description: 固件复用注册 body，服务端不使用
+                name:
+                  type: string
+                  description: 固件复用注册 body，服务端不使用
+      responses:
+        '200':
+          description: 查询结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BinddevResult'
+              examples:
+                bound:
+                  summary: 已绑定
+                  value: { success: true, remote: "112233445566" }
+                unbound:
+                  summary: 未绑定
+                  value: { success: true }
+                notFound:
+                  summary: 设备不存在
+                  value: { success: false, error: "设备不存在" }
+        '400':
+          description: 缺少 MAC 地址
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /bind_device:
+    post:
+      tags: [业务接口-绑定管理]
+      operationId: bindDevice
+      summary: 绑定设备
+      description: 将遥控器与小车双向绑定（双方 remote 字段互指）。要求两台设备均已注册。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mac, car]
+              properties:
+                mac:
+                  type: string
+                  example: AABBCCDDEEFF
+                  description: 遥控器 MAC
+                car:
+                  type: string
+                  example: 112233445566
+                  description: 小车 MAC
+      responses:
+        '200':
+          description: 绑定结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      car:
+                        type: string
+                        description: 绑定成功时返回小车 MAC
+              examples:
+                ok:
+                  value: { success: true, car: "112233445566" }
+                fail:
+                  value: { success: false, error: "valid device" }
+
+  /unbind_device:
+    post:
+      tags: [业务接口-绑定管理]
+      operationId: unbindDevice
+      summary: 解绑设备
+      description: 解除绑定，双方 remote 字段均清空。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mac]
+              properties:
+                mac:
+                  type: string
+                  example: AABBCCDDEEFF
+                  description: 任一端设备 MAC
+      responses:
+        '200':
+          description: 解绑结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  car:
+                    type: string
+                    nullable: true
+                    description: 原对端 MAC（解绑前未绑定时为 null）
+
+  /check_devices:
+    get:
+      tags: [业务接口-绑定管理]
+      operationId: checkDevices
+      summary: 查询未绑定小车
+      description: 返回所有 type=2 且 remote IS NULL 的设备，供遥控器选择绑定目标。三元组字段不下发。
+      responses:
+        '200':
+          description: 未绑定小车列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  device_len: { type: integer, description: 设备数量 }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        idx: { type: integer, description: 设备 ID }
+                        mac: { type: string, description: 设备 MAC }
+                        name: { type: string, description: 设备显示名称 }
+              example:
+                success: true
+                device_len: 2
+                data:
+                  - { idx: 1, mac: "112233445566", name: "CAR-A" }
+                  - { idx: 3, mac: "AABBCCDDEE11", name: "DEFAULT" }
+    post:
+      tags: [业务接口-绑定管理]
+      operationId: checkDevicesPost
+      summary: 查询未绑定小车（POST）
+      description: 同 GET 行为，兼容 POST 调用。
+      responses:
+        '200':
+          description: 同 GET
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  device_len: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        idx: { type: integer }
+                        mac: { type: string }
+                        name: { type: string }
+
+  /admin/api/auth-challenge:
+    get:
+      tags: [管理后台-认证]
+      operationId: authChallenge
+      summary: 获取登录挑战（salt+nonce）
+      description: 挑战-响应登录第一步。前端用 salt 对密码做 PBKDF2 派生，结合 nonce 生成 digest。
+      parameters:
+        - name: username
+          in: query
+          required: true
+          schema: { type: string }
+          example: admin
+      responses:
+        '200':
+          description: 挑战参数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      salt: { type: string, description: 密码哈希盐 }
+                      nonce: { type: string, description: 一次性随机数（120 秒有效） }
+        '400':
+          description: 缺少 username
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/login:
+    post:
+      tags: [管理后台-认证]
+      operationId: adminLogin
+      summary: 管理后台登录
+      description: |
+        两种方式：
+        1. **挑战-响应（推荐）**：先 GET /admin/api/auth-challenge 取 salt+nonce，
+           前端 WebCrypto 本地派生摘要后提交 `{username, nonce, digest}`，全程不传明文密码；
+        2. **明文兼容**：直接提交 `{username, password}`（不建议）。
+
+        成功后返回会话 Cookie（`Set-Cookie`），后续请求携带即可。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string, example: admin }
+                nonce:
+                  type: string
+                  description: 挑战模式下必填（来自 auth-challenge）
+                digest:
+                  type: string
+                  description: 挑战模式下必填（本地派生摘要）
+                password:
+                  type: string
+                  description: 明文兼容模式使用（不建议）
+      responses:
+        '200':
+          description: 登录成功（Set-Cookie 会话）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Success'
+        '401':
+          description: 用户名或密码错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices:
+    get:
+      tags: [管理后台-设备管理]
+      operationId: adminListDevices
+      summary: 设备列表
+      description: 类型筛选、关键字搜索、分页。列表不返回 device_secret。
+      parameters:
+        - name: type
+          in: query
+          schema: { type: integer, enum: [1, 2] }
+          description: 设备类型筛选
+        - name: keyword
+          in: query
+          schema: { type: string }
+          description: 名称/MAC 模糊搜索
+        - name: page
+          in: query
+          schema: { type: integer, default: 1, minimum: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, default: 20, maximum: 100 }
+      responses:
+        '200':
+          description: 设备分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      total: { type: integer }
+                      page: { type: integer }
+                      page_size: { type: integer }
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Device'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/{device_id}:
+    get:
+      tags: [管理后台-设备管理]
+      operationId: adminDeviceDetail
+      summary: 设备详情（含三元组）
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 设备详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Device' }
+        '404':
+          description: 设备不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags: [管理后台-设备管理]
+      operationId: adminDeleteDevice
+      summary: 删除设备
+      description: 先解绑对端并删本地库，再尝试删除阿里云端设备（云端失败不阻塞，返回 cloud_deleted 标志）。
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  mac: { type: string, description: 被删设备 MAC }
+                  cloud_deleted: { type: boolean, description: 云端是否同步删除 }
+                  cloud_error:
+                    type: string
+                    nullable: true
+                    description: 云端删除失败原因
+        '404':
+          description: 设备不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/{device_id}/rename:
+    post:
+      tags: [管理后台-设备管理]
+      operationId: adminRenameDevice
+      summary: 设备改名
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 15
+                  example: MyCar-01
+      responses:
+        '200':
+          description: 改名成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      name: { type: string }
+        '400':
+          description: 名称为空或超过 15 字符
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 设备不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/{device_id}/unbind:
+    post:
+      tags: [管理后台-设备管理]
+      operationId: adminUnbindDevice
+      summary: 解除绑定（按设备 ID）
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 解绑成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      remote: { type: string, description: 原对端 MAC }
+        '404':
+          description: 设备不存在或未绑定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/{device_id}/cloud_status:
+    get:
+      tags: [管理后台-设备管理]
+      operationId: adminCloudStatus
+      summary: 查询阿里云端在线状态（实时）
+      description: 实时调用阿里云 API 查询；结果会同步回本地 is_online 缓存。本地状态日常由 AMQP 订阅维护。
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 在线状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      status: { type: string, enum: [ONLINE, OFFLINE] }
+        '404':
+          description: 设备不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 阿里云 API 调用失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/bind:
+    post:
+      tags: [管理后台-设备管理]
+      operationId: adminBindDevice
+      summary: 建立绑定（按设备 ID）
+      description: 后台手动将遥控器与小车绑定，要求类型匹配（remote_id 为 type 1，car_id 为 type 2）且双方未绑定。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [remote_id, car_id]
+              properties:
+                remote_id: { type: integer, example: 1, description: 遥控器设备 ID }
+                car_id: { type: integer, example: 2, description: 小车设备 ID }
+      responses:
+        '200':
+          description: 绑定成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      car: { type: string, description: 小车 MAC }
+        '400':
+          description: 参数缺失 / 类型不匹配 / 已被绑定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/batch-delete:
+    post:
+      tags: [管理后台-设备管理]
+      operationId: adminBatchDelete
+      summary: 批量删除
+      description: 本地单事务原子删除；云端逐台尝试（失败不回滚本地）。单次 ≤100 台。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  maxItems: 100
+                  items: { type: integer }
+                  example: [1, 2, 3]
+      responses:
+        '200':
+          description: 批量删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  deleted_count: { type: integer }
+                  failed:
+                    type: array
+                    items: { type: integer }
+                    description: 删除失败的设备 ID
+                  cloud:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        mac: { type: string }
+                        cloud_deleted: { type: boolean }
+                        cloud_error: { type: string, nullable: true }
+        '400':
+          description: ID 列表为空/超过 100/含非法值
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 事务失败已回滚
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/api/devices/batch-unbind:
+    post:
+      tags: [管理后台-设备管理]
+      operationId: adminBatchUnbind
+      summary: 批量解绑
+      description: 单事务原子执行。单次 ≤100 台。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  maxItems: 100
+                  items: { type: integer }
+                  example: [1, 2]
+      responses:
+        '200':
+          description: 批量解绑结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  unbound_count: { type: integer }
+                  unbound:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        remote: { type: string, description: 原对端 MAC }
+                  failed:
+                    type: array
+                    items: { type: integer }
+
+  /admin/api/statistics:
+    get:
+      tags: [管理后台-统计与审计]
+      operationId: adminStatistics
+      summary: 设备统计
+      responses:
+        '200':
+          description: 统计数据
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          total: { type: integer, description: 设备总数 }
+                          remotes: { type: integer, description: 遥控器数 }
+                          cars: { type: integer, description: 小车数 }
+                          bound: { type: integer, description: 已绑定数 }
+                          online: { type: integer, description: 当前在线数 }
+
+  /admin/api/logs:
+    get:
+      tags: [管理后台-统计与审计]
+      operationId: adminLogs
+      summary: 操作审计日志
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+      responses:
+        '200':
+          description: 审计日志分页
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      total: { type: integer }
+                      page: { type: integer }
+                      page_size: { type: integer }
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: { type: integer }
+                            operator: { type: string, description: 操作人 }
+                            action: { type: string, description: "动作：login/rename/bind/unbind/delete/batch_delete/batch_unbind" }
+                            target: { type: string, description: 操作对象 }
+                            detail: { type: string, description: 详情 }
+                            ip: { type: string }
+                            created_at: { type: string }
+
+components:
+  schemas:
+    Success:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+    Error:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+    Triplet:
+      type: object
+      description: 阿里云 MQTT 三元组
+      properties:
+        DeviceName:
+          type: string
+          description: 设备名（约定为 MAC 地址）
+        DeviceSecret:
+          type: string
+          description: 设备密钥
+        ProductKey:
+          type: string
+          description: 产品 Key
+    BinddevResult:
+      type: object
+      properties:
+        success: { type: boolean }
+        remote:
+          type: string
+          description: 绑定对端 MAC；仅已绑定时返回
+        error:
+          type: string
+          description: 仅失败时返回
+    Device:
+      type: object
+      properties:
+        id: { type: integer }
+        product_key: { type: string }
+        device_name: { type: string, description: 设备 MAC }
+        device_secret: { type: string, description: 仅详情接口返回 }
+        remote:
+          type: string
+          nullable: true
+          description: 绑定的对端 MAC
+        car_name: { type: string }
+        type: { type: integer, enum: [1, 2] }
+        is_online: { type: integer, enum: [0, 1] }
+        last_seen_at:
+          type: string
+          nullable: true
+        created_at: { type: string }
+        updated_at: { type: string }
+
+  parameters:
+    XApiKey:
+      name: X-Api-Key
+      in: header
+      required: false
+      schema: { type: string }
+      description: 服务端配置 API_KEY 后必填，未配置可省略

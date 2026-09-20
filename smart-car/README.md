@@ -230,6 +230,8 @@ python main.py
 
 ## 📡 API 接口文档
 
+> 📄 完整的机器可读接口定义见 [`docs/openapi.yaml`](docs/openapi.yaml)（OpenAPI 3.0，21 个操作，可直接导入 Apifox / Postman / Swagger）。
+
 ### 1. 设备注册 `POST /register_device`
 
 设备首次上电调用；若库中已存在该 MAC 则直接更新类型/名称并返回已有三元组。
