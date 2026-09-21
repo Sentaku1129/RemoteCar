@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from contextlib import contextmanager
@@ -7,6 +8,14 @@ from queue import Queue, Empty
 from app.logger import get_logger
 
 logger = get_logger("database")
+
+# 项目统一时区：北京时间（SQLite 自身无时区概念，时间均由应用层生成）
+CST = timezone(timedelta(hours=8))
+
+
+def now_cst() -> str:
+    """当前北京时间字符串 'YYYY-MM-DD HH:MM:SS'（替换 SQLite 的 UTC CURRENT_TIMESTAMP）"""
+    return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 class DeviceDatabase:
@@ -77,8 +86,8 @@ class DeviceDatabase:
                 status VARCHAR(20) DEFAULT 'active',
                 is_online INTEGER DEFAULT 0,
                 last_seen_at TIMESTAMP DEFAULT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT NULL,
+                updated_at TIMESTAMP DEFAULT NULL,
                 UNIQUE(product_key, device_name)
             )
         ''')
@@ -136,9 +145,11 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    INSERT INTO devices (product_key, device_name, device_secret, type, car_name)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (product_key, device_name, device_secret, device_type, car_name))
+                    INSERT INTO devices (product_key, device_name, device_secret, type, car_name,
+                                         created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (product_key, device_name, device_secret, device_type, car_name,
+                      now_cst(), now_cst()))
                 device_id = cursor.lastrowid
 
             logger.info("设备已添加: %s (ID: %s)", device_name, device_id)
@@ -152,9 +163,9 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    UPDATE devices SET type = ?, car_name = ?, updated_at = CURRENT_TIMESTAMP
+                    UPDATE devices SET type = ?, car_name = ?, updated_at = ?
                     WHERE device_name = ?
-                ''', (device_type, car_name, device_name))
+                ''', (device_type, car_name, now_cst(), device_name))
             return True
 
         except Exception as e:
@@ -177,12 +188,12 @@ class DeviceDatabase:
                     return None
 
                 cursor.execute('''
-                    UPDATE devices SET remote = ?, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
-                ''', (bind_mac, device_mac))
+                    UPDATE devices SET remote = ?, updated_at = ? WHERE device_name = ?
+                ''', (bind_mac, now_cst(), device_mac))
 
                 cursor.execute('''
-                    UPDATE devices SET remote = ?, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
-                ''', (device_mac, bind_mac))
+                    UPDATE devices SET remote = ?, updated_at = ? WHERE device_name = ?
+                ''', (device_mac, now_cst(), bind_mac))
 
             return bind_mac
         except Exception as e:
@@ -233,12 +244,12 @@ class DeviceDatabase:
 
                 if unbind_mac:
                     cursor.execute('''
-                        UPDATE devices SET remote = NULL, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
-                    ''', (device_mac,))
+                        UPDATE devices SET remote = NULL, updated_at = ? WHERE device_name = ?
+                    ''', (now_cst(), device_mac,))
 
                     cursor.execute('''
-                        UPDATE devices SET remote = NULL, updated_at = CURRENT_TIMESTAMP WHERE device_name = ?
-                    ''', (unbind_mac,))
+                        UPDATE devices SET remote = NULL, updated_at = ? WHERE device_name = ?
+                    ''', (now_cst(), unbind_mac,))
             return unbind_mac
 
         except Exception as e:
@@ -286,9 +297,9 @@ class DeviceDatabase:
             with self.connection() as cursor:
                 cursor.execute('''
                     UPDATE devices
-                    SET is_online = ?, last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    SET is_online = ?, last_seen_at = ?, updated_at = ?
                     WHERE product_key = ? AND device_name = ?
-                ''', (1 if online else 0, product_key, device_name))
+                ''', (1 if online else 0, now_cst(), now_cst(), product_key, device_name))
                 changed = cursor.rowcount > 0
             if changed:
                 logger.info("设备状态更新: %s/%s -> %s", product_key, device_name,
@@ -388,9 +399,9 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    UPDATE devices SET car_name = ?, updated_at = CURRENT_TIMESTAMP
+                    UPDATE devices SET car_name = ?, updated_at = ?
                     WHERE id = ?
-                ''', (new_name, device_id))
+                ''', (new_name, now_cst(), device_id))
                 changed = cursor.rowcount > 0
             return changed
         except Exception as e:

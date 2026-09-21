@@ -97,11 +97,12 @@ class DeviceStatusSubscriber:
 
     @staticmethod
     def _parse_event_time(data: dict):
-        """解析事件时间（优先 utcTime，北京 time 兼底），失败返回 None"""
+        """解析事件时间并统一转为北京时区（优先 utcTime，北京 time 兜底），失败返回 None"""
         utc = data.get("utcTime")
         if utc:
             try:
-                return datetime.fromisoformat(str(utc).replace("Z", "+00:00"))
+                dt = datetime.fromisoformat(str(utc).replace("Z", "+00:00"))
+                return dt.astimezone(timezone(timedelta(hours=8)))
             except ValueError:
                 pass
 
