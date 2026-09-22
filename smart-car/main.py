@@ -103,7 +103,7 @@ class RemoteCarServer():
                                                     device_name=response["DeviceName"],
                                                     device_secret=response["DeviceSecret"],
                                                     device_type=device_type,
-                                                    car_name=device_name)
+                                                    name=device_name)
 
             if device_id > 0:
                 logger.info("设备入库正常: %s (ID: %s)", device_mac, device_id)
@@ -229,7 +229,7 @@ class RemoteCarServer():
                         # "device_secret": device.get("device_secret")
                         "idx": device.get("id"),
                         "mac": device.get("device_name"),
-                        "name": device.get("car_name"),
+                        "name": device.get("name"),
                     })
 
                 return flask.jsonify({

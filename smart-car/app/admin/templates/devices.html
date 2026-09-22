@@ -358,7 +358,7 @@
                 <tr data-id="${d.id}">
                     <td><input type="checkbox" class="batch-checkbox row-check" data-id="${d.id}" ${selectedIds.has(d.id) ? 'checked' : ''} onchange="toggleSelect(${d.id}, this.checked)"></td>
                     <td>${d.id}</td>
-                    <td><span class="name">${esc(d.car_name)}</span></td>
+                    <td><span class="name">${esc(d.name)}</span></td>
                     <td><span class="mac">${esc(d.device_name)}</span></td>
                     <td>${d.type === 2
                         ? '<span class="tag tag-car">小车</span>'
@@ -505,8 +505,8 @@
             if (!d) return;
             window._renameId = id;
             document.getElementById('rename-target').innerHTML =
-                `设备：<b>${esc(d.car_name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
-            document.getElementById('rename-input').value = d.car_name;
+                `设备：<b>${esc(d.name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
+            document.getElementById('rename-input').value = d.name;
             document.getElementById('rename-modal').classList.add('show');
         }
 
@@ -535,7 +535,7 @@
             const d = currentDevices.find(x => x.id === id);
             if (!d) return;
             document.getElementById('delete-target').innerHTML =
-                `<b>${esc(d.car_name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
+                `<b>${esc(d.name)}</b> (<span class="mac">${esc(d.device_name)}</span>)`;
             window._deleteId = id;
             document.getElementById('delete-modal').classList.add('show');
         }
@@ -580,7 +580,7 @@
                 document.getElementById(sel).innerHTML =
                     `<option value="">-- 选择${sel === 'bind-remote' ? '遥控器' : '小车'} --</option>` +
                     list.filter(d => !d.is_bound)
-                        .map(d => `<option value="${d.id}">${esc(d.car_name)} (${esc(d.device_name)})</option>`).join('');
+                        .map(d => `<option value="${d.id}">${esc(d.name)} (${esc(d.device_name)})</option>`).join('');
             };
             fill('bind-remote', remotes);
             fill('bind-car', cars);

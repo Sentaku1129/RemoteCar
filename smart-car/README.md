@@ -159,7 +159,7 @@ python main.py
 | `device_name` | VARCHAR(100) | 设备名，约定为设备 MAC 地址（三元组之一），与 `product_key` 联合唯一 |
 | `device_secret` | VARCHAR(100) | 设备密钥（三元组之一） |
 | `remote` | VARCHAR(50) | 绑定的对端设备 MAC，未绑定为 `NULL` |
-| `car_name` | VARCHAR(100) | 设备显示名称，默认 `DEFAULT` |
+| `name` | VARCHAR(100) | 设备显示名称，默认 `DEFAULT` |
 | `type` | INTEGER | 设备类型：`1` = 遥控器，`2` = 小车（非法值按 1 处理） |
 | `status` | VARCHAR(20) | 设备状态，默认 `active` |
 | `is_online` | INTEGER | 在线状态（AMQP 订阅驱动），`0` 离线 / `1` 在线，旧库自动补列 |
@@ -179,7 +179,7 @@ python main.py
 | :--- | :--- |
 | `backup_database(name)` | 直接复制数据库文件到 `backups/`，默认文件名带时间戳 `backup_YYYYmmdd_HHMMSS.db` |
 | `recovery_database(file, confirm)` | 用备份覆盖当前库；覆盖前会自动把当前库备份为 `*.before_recovery`，失败自动回滚；默认交互式确认 |
-| `updata_database(name)` | 数据库结构升级：先备份，再为 `devices` 表新增 `car_name` 列及索引（幂等），完成后把 `back_up` 置 `false` 并写回配置 |
+| `updata_database(name)` | 数据库结构升级：先备份，再为 `devices` 表新增 `name` 列及索引（幂等），完成后把 `back_up` 置 `false` 并写回配置 |
 
 ### 5. `simulator/` — 设备端模拟器
 

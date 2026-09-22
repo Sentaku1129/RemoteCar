@@ -117,7 +117,7 @@ class DatabaseBackup:
             raise
 
     def updata_database(self, backup_name: Optional[str] = None) -> str:
-        """结构升级：备份后为 devices 表补充 car_name 列（幂等），完成后回写开关"""
+        """结构升级：备份后为 devices 表补充 name 列（幂等），完成后回写开关"""
         file_path = self.backup_database(backup_name)
         if not self.back_up:
             return file_path
@@ -128,9 +128,9 @@ class DatabaseBackup:
             cursor.execute("PRAGMA table_info(devices)")
             columns = [col[1] for col in cursor.fetchall()]
 
-            if "car_name" not in columns:
-                cursor.execute("ALTER TABLE devices ADD COLUMN car_name VARCHAR(50) NOT NULL DEFAULT 'car_name'")
-                cursor.execute("CREATE INDEX IF NOT EXISTS idx_car_name ON devices(car_name)")
+            if "name" not in columns:
+                cursor.execute("ALTER TABLE devices ADD COLUMN name VARCHAR(50) NOT NULL DEFAULT 'name'")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_name ON devices(name)")
                 conn.commit()
 
             self.back_up = False

@@ -81,7 +81,7 @@ class DeviceDatabase:
                 device_name VARCHAR(100) NOT NULL,
                 device_secret VARCHAR(100) NOT NULL,
                 remote VARCHAR(50) default NULL,
-                car_name VARCHAR(100) default "DEFAULT",
+                name VARCHAR(100) default "DEFAULT",
                 type INTEGER NOT NULL,
                 status VARCHAR(20) DEFAULT 'active',
                 is_online INTEGER DEFAULT 0,
@@ -140,15 +140,15 @@ class DeviceDatabase:
         self.conn = None
         logger.info("数据库初始化完成: %s", self.db_path)
 
-    def add_device(self, product_key: str, device_name: str, device_secret: str, device_type: int, car_name: str) -> int:
+    def add_device(self, product_key: str, device_name: str, device_secret: str, device_type: int, name: str) -> int:
         """新增设备，返回插入 ID；重复插入返回 -1"""
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    INSERT INTO devices (product_key, device_name, device_secret, type, car_name,
+                    INSERT INTO devices (product_key, device_name, device_secret, type, name,
                                          created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (product_key, device_name, device_secret, device_type, car_name,
+                ''', (product_key, device_name, device_secret, device_type, name,
                       now_cst(), now_cst()))
                 device_id = cursor.lastrowid
 
@@ -159,13 +159,13 @@ class DeviceDatabase:
             logger.warning("设备已存在: %s", device_name)
             return -1
 
-    def update_name(self, device_name: str, device_type, car_name: str):
+    def update_name(self, device_name: str, device_type, name: str):
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    UPDATE devices SET type = ?, car_name = ?, updated_at = ?
+                    UPDATE devices SET type = ?, name = ?, updated_at = ?
                     WHERE device_name = ?
-                ''', (device_type, car_name, now_cst(), device_name))
+                ''', (device_type, name, now_cst(), device_name))
             return True
 
         except Exception as e:
@@ -205,8 +205,8 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    SELECT d.device_name, d.car_name, d.type, d.is_online,
-                           r.device_name AS bound_mac, r.car_name AS bound_name,
+                    SELECT d.device_name, d.name, d.type, d.is_online,
+                           r.device_name AS bound_mac, r.name AS bound_name,
                            r.type AS bound_type, r.is_online AS bound_online
                     FROM devices d
                     LEFT JOIN devices r ON d.remote = r.device_name
@@ -217,7 +217,7 @@ class DeviceDatabase:
                 return None
             return {
                 "mac": row["device_name"],
-                "name": row["car_name"],
+                "name": row["name"],
                 "type": row["type"],
                 "is_online": row["is_online"],
                 "bound": None if not row["bound_mac"] else {
@@ -350,7 +350,7 @@ class DeviceDatabase:
                     where.append("d.type = ?")
                     params.append(device_type)
                 if keyword:
-                    where.append("(d.device_name LIKE ? OR d.car_name LIKE ?)")
+                    where.append("(d.device_name LIKE ? OR d.name LIKE ?)")
                     params.extend([f"%{keyword}%", f"%{keyword}%"])
                 where_sql = f"WHERE {' AND '.join(where)}" if where else ""
 
@@ -359,7 +359,7 @@ class DeviceDatabase:
 
                 offset = (max(page, 1) - 1) * page_size
                 cursor.execute(f'''
-                    SELECT d.*, r.car_name AS remote_name
+                    SELECT d.*, r.name AS remote_name
                     FROM devices d
                     LEFT JOIN devices r ON d.remote = r.device_name
                     {where_sql}
@@ -383,7 +383,7 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    SELECT d.*, r.car_name AS remote_name, r.type AS remote_type
+                    SELECT d.*, r.name AS remote_name, r.type AS remote_type
                     FROM devices d
                     LEFT JOIN devices r ON d.remote = r.device_name
                     WHERE d.id = ?
@@ -399,7 +399,7 @@ class DeviceDatabase:
         try:
             with self.connection() as cursor:
                 cursor.execute('''
-                    UPDATE devices SET car_name = ?, updated_at = ?
+                    UPDATE devices SET name = ?, updated_at = ?
                     WHERE id = ?
                 ''', (new_name, now_cst(), device_id))
                 changed = cursor.rowcount > 0
