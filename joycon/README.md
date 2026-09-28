@@ -81,7 +81,7 @@ LCD 使用 `SPI2_HOST`，SPI 时钟为 8 MHz、SPI Mode 3，仅使用单向 MOSI
 
 ### 整体数据流
 
-控制链路为五级流水线，任务之间通过 FreeRTOS 队列解耦，输入采集与事件分发运行在核心 0，UI 与业务处理运行在核心 1：
+控制链路为多级流水线，任务之间通过 FreeRTOS 队列解耦，输入采集与事件分发运行在核心 0，UI 与业务处理运行在核心 1：
 
 ```mermaid
 flowchart LR
@@ -91,18 +91,27 @@ flowchart LR
     end
     subgraph 事件分发
         C["read_input_value_task<br/>(50ms)"]
-        D["read_joystick_value_task<br/>(500ms)"]
+        D["read_joystick_value_task<br/>(50/500ms 自适应)"]
     end
     E["display_task<br/>(核心1, 状态机)"]
-    F["publish_queue"]
-    G["mqtt_publish_task<br/>(核心0, 优先级4)"]
-    H["阿里云 IoT MQTT"]
+    F{"g_espnow_link_ok?"}
+    G["bsp_espnow<br/>espnow_send_task"]
+    H["publish_queue →<br/>mqtt_publish_task"]
+    I["阿里云 IoT MQTT"]
+    J["车"]
 
-    A -- "joycon_value_L/R<br/>全局变量" --> C & D
-    B -- "key_value[] 全局数组" --> C
-    C -- "input_queue" --> E
-    D -- "type=2 遥控数据" --> E
-    E -- "cJSON 消息" --> F --> G --> H
+    A -->|"joycon_value_L/R<br/>全局变量"| C
+    A --> C
+    B -->|"key_value[] 全局数组"| C
+    C -->|"input_queue"| E
+    D -->|"type=2 遥控数据"| E
+    E -->|"cJSON 101/201"| F
+    F -->|"true 本地直连"| G
+    G ==>|"ESP-NOW 直发"| J
+    F -->|"false 云端兜底"| H
+    H --> I
+    I -.-> J
+    G -.->|"心跳 code:100<br/>500ms/3轮超时"| F
 ```
 
 ### 任务一览
@@ -112,8 +121,9 @@ flowchart LR
 | `joystick_task` | `bsp_joystick.c` | 10ms | 读取双摇杆 4 路 ADC 并归一化；每约 1s 读一次电池；计算摇杆虚拟按键方向 |
 | `button_task` | `bsp_key_fsm.c` | 10ms | 4 按键状态机轮询（消抖/长按/多击） |
 | `read_input_value_task` | `bsp_display.c` | 50ms | 将摇杆虚拟按键（200ms 节流）与按键 FSM 结果封装为 `input_event_t` 投递 `input_queue`，并联动蜂鸣器 |
-| `read_joystick_value_task` | `bsp_display.c` | 500ms | 取 `左摇杆Y − 左偏移`、`右摇杆X − 右偏移` 组装遥控数据（type=2）入队 |
-| `display_task` | `bsp_display.c` | 事件驱动 | 仪表盘/菜单双模式状态机；仪表盘模式下把遥控数据转为 MQTT 消息发 `publish_queue` |
+| `read_joystick_value_task` | `bsp_display.c` | 50ms(本地)/500ms(云端) | 取四轴归一化值减去 NVS 偏移后组装遥控数据（type=2）入队；周期随链路自适应 |
+| `display_task` | `bsp_display.c` | 事件驱动 | 仪表盘/菜单双模式状态机；组装 101/201/600 报文并按链路分流 |
+| `espnow_recv_task` / `espnow_send_task` | `bsp_espnow.c` | 事件驱动 | ESP-NOW 收发串行化 + 心跳探测/应答；车端接收解析回调复用 `mqtt_event_process` |
 | `mqtt_publish_task` | `main.c` | 队列阻塞 | 统一向 `/<ProductKey>/<DeviceName>/user/joycon` 主题 QoS1 发布，并释放动态消息内存 |
 | `beep_task` | `main.c` | 队列阻塞 | 根据 `beep_queue` 消息驱动蜂鸣器（单击短鸣/长按长鸣） |
 
@@ -128,17 +138,20 @@ flowchart LR
 
 发布主题：`/<ProductKey>/<DeviceName>/user/joycon`（QoS 1）；订阅主题：`/<ProductKey>/<DeviceName>/user/get`。
 
-**摇杆控制（每 500ms 一帧，需已绑定车辆）**
+**摇杆控制（本地链路 50ms / 云端 500ms 一帧，需已绑定车辆）**
 
 ```json
 {
   "code": 101,
-  "data": { "left": 0.53, "right": -0.21 },
-  "remote": "<绑定的车辆名>"
+  "data": {
+    "left":  { "x": -12, "y": 234 },
+    "right": { "x": -255, "y": 5 }
+  },
+  "remote": "<绑定的车辆 MAC>"
 }
 ```
 
-`left` 为左摇杆 Y 轴（前进/后退），`right` 为右摇杆 X 轴（转向），均已做偏移补偿。
+四个轴均为 **-255~255 整数**（归一化值限幅后 ×255 四舍五入）。车端取 `left.y` 作油门（正=前进）、`right.x` 作转向（负=左转），带回中死区（±10）。
 
 **车灯开关（BUTTON_0 短按触发）**
 
@@ -158,10 +171,57 @@ flowchart LR
 - 仪表盘下长按 `BUTTON_3`（≥1s）进入菜单；菜单顶层按 `BUTTON_3` 返回仪表盘。
 - 仅仪表盘模式（`disp_mode == 0`）会发送 code 101/201 控制消息；菜单模式下摇杆数据只驱动光标移动，不发车控指令。
 
+### UI 架构
+
+UI 采用「事件驱动状态机 + 帧缓冲局部重绘」架构，集中在 `bsp_display.c`：
+
+```mermaid
+flowchart TB
+    subgraph 输入事件源
+        A[read_input_value_task<br/>虚拟按键+物理按键]
+        B[read_joystick_value_task<br/>type=2 遥控数据]
+    end
+    I[(input_queue)]
+    C["display_task<br/>disp_mode 状态机<br/>核心1"]
+    subgraph 渲染层
+        D[draw_dashboard_screen<br/>仪表盘]
+        E[draw_menu_screen<br/>多级菜单+滚动条]
+        F[(lcd_frame_buffer<br/>128x64 显存)]
+        G[lcd_refresh_frame<br/>SPI 互斥锁保护]
+    end
+
+    A --> I
+    B --> I
+    I --> C
+    C -->|"disp_mode=0"| D
+    C -->|"disp_mode=1"| E
+    D --> F
+    E --> F
+    F --> G
+    G --> H[ST7567 LCD]
+```
+
+**事件模型**：所有输入统一封装为 `input_event_t`（type: 0=虚拟按键 / 1=物理按键 / 2=遥控数据）入 `input_queue`，`display_task` 单点消费——UI 逻辑不直接碰 GPIO/ADC，天然线程安全。
+
+**双模式状态机**：
+
+| 模式 | 触发 | 渲染 | 事件处理 |
+| --- | --- | --- | --- |
+| 仪表盘 (0) | 默认 | 状态栏（WiFi/电池/标题）+ 双摇杆可视化 | type=2 → 组 101 发车控；按键 0 → 车灯 201；按键 3 长按 → 切菜单 |
+| 菜单 (1) | 按键 3 长按 | 标题栏 + 列表 + 滚动条 | 虚拟按键上下移光标；按键 1 确认；按键 3 返回上级 |
+
+**菜单数据结构**：`disp_menu_t` 双向链表节点（`supmenus`/`submenus` + `action` 回调 + `arg`），静态定义 `main_menu → settings_menu → check_menu` 三级；设备列表菜单 `dev_list_menu` 在 HTTP 拉取后动态填充 `action=bind_device`。
+
+**渲染细节**：
+- 帧缓冲 `lcd_frame_buffer`（128×64/8 = 1KB）先整体清零、绘制，再 `lcd_refresh_frame` 一次性 SPI 刷屏，避免撕裂；
+- SPI 总线由 `lcd_spi_mutex` 互斥，DC 电平（命令/数据）在锁内切换，防止 `idle_disp_task`（HTTP 请求期间的 loading 画面）与主界面并发刷屏花屏；
+- 菜单溢出时右侧绘制 3px 宽滚动条（滑块高度/位置线性映射）。
+
+**同步反馈**：按键事件在分发时联动 `beep_queue`——单击短鸣 100ms、长按持续鸣，交互不阻塞主流程。
+
 ### 设计注意点
 
-- **遥控帧率约 2Hz**（`read_joystick_value_task` 500ms 周期），对实时性敏感的场景可从此处调优。
-- **控制链路为开环**：`mqtt_event_process` 收到下行消息仅解析 `code` 字段（200/300 分支为空），车端不回传执行确认。
+- **控制链路为开环**：车端不回传执行确认，遥控器凭心跳（ESP-NOW 链路）或 MQTT 连接状态判断链路健康。
 - **菜单导航轴映射**：左摇杆仅取左右、右摇杆仅取上下作为菜单导航事件，与遥控使用的轴（左Y/右X）错开，避免冲突。
 
 ### ESP-NOW 本地直连（双链路自动切换）
@@ -174,6 +234,7 @@ flowchart LR
 - **帧率自适应**：本地链路时摇杆上报周期从 500ms 提升到 **50ms（20Hz）**，云端保持 500ms。
 - **失控保护**：车端已有 3s 指令看门狗（`cmd_watchdog_feed`），ESP-NOW 控制流同样喂狗；WiFi 断开/MQTT 断开均立即 `car_safe_stop()`。
 - **发送串行化**：`esp_now_send` 非线程安全且可能返回 NO_MEM，所有发送（含心跳应答）收敛到单一发送任务队列。
+- **绑定同步（code 600）**：遥控器在菜单中绑定/解绑成功后，经当前生效链路（ESP-NOW 优先、MQTT 兜底）向车发送 `{"code":600,"data":{"bind":true/false,"mac":"<遥控器MAC>","name":"<设备名>"}}`；车端收到后实时更新绑定状态——绑定则拉起 ESP-NOW 应答链路，解绑则安全停车并软停机 ESP-NOW，全程免重启。反向（车端发起、遥控器接收）同样支持。模块提供 `espnow_soft_stop()`：保留任务与队列仅停止收发，供解析回调上下文安全调用（避免在回调里删除自身任务）。
 
 ### 软件环境
 - **开发框架**: ESP-IDF (Espressif IoT Development Framework)

@@ -24,6 +24,13 @@ typedef enum
     ESPNOW_ROLE_RESPONDER,      /* 车: 应答探测, 解析控制指令 */
 } espnow_role_t;
 
+/* 解绑通知后对本模块执行的动作类型 */
+typedef enum
+{
+    ESPNOW_SOFT_STOP = 0,   /* 软停机: 停探测/停接收/链路回落云端, 保留任务与队列 (默认, 安全) */
+    ESPNOW_FULL_DEINIT,     /* 完整反初始化: 删除任务与队列 (与 espnow_deinit 相同) */
+} espnow_stop_mode_t;
+
 /* 发送到 bsp_espnow 的消息 */
 typedef struct
 {
@@ -47,6 +54,13 @@ esp_err_t espnow_init(const char *peer_mac_str, espnow_role_t role, void (*parse
  * @brief 反初始化 (WiFi 断开/重配网时调用)
  */
 void espnow_deinit(void);
+
+/**
+ * @brief 软停机: 停止探测/收发, 链路回落云端, 但保留任务与队列
+ * @note  适用于在 espnow 解析回调上下文里收到解绑指令的场景,
+ *        避免回调路径上删除自身任务; 之后 espnow_init() 会重新拉起链路
+ */
+void espnow_soft_stop(void);
 
 /**
  * @brief 投递一条 JSON 消息到 ESP-NOW 发送队列 (线程安全)

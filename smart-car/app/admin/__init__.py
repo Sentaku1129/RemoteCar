@@ -60,6 +60,7 @@ def _create_session(username: str) -> None:
     token = secrets.token_hex(32)
     _sessions[token] = username
     flask.session["admin_token"] = token
+    flask.session["admin_user"] = username
     flask.session.permanent = True
 
 
@@ -101,7 +102,8 @@ def logout():
 @login_required
 def dashboard():
     stats = get_db().get_statistics()
-    return flask.render_template("dashboard.html", stats=stats)
+    recent_logs = get_db().list_admin_logs(page=1, page_size=5)["data"]
+    return flask.render_template("dashboard.html", stats=stats, recent_logs=recent_logs)
 
 
 @admin_bp.route("/devices")

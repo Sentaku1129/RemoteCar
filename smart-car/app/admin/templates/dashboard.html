@@ -1,86 +1,105 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>设备总览 - 智能小车管理后台</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
-        body { background: #f0f2f5; min-height: 100vh; }
+{% extends "base.html" %}
+{% block title %}设备总览 - 智能小车管理后台{% endblock %}
+{% block head %}
+<style>
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 16px;
+        margin-bottom: 24px;
+    }
+    .stat-card {
+        background: var(--card); border-radius: 12px; padding: 20px 22px;
+        box-shadow: var(--shadow); display: flex; align-items: center; gap: 16px;
+        transition: transform .15s, box-shadow .15s;
+    }
+    .stat-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+    .stat-card .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+    .stat-card .num { font-size: 28px; font-weight: 700; line-height: 1.1; }
+    .stat-card .label { font-size: 13px; color: var(--text-2); margin-top: 3px; }
+    .c-blue   { background: #3b82f6; }
+    .c-green  { background: #10b981; }
+    .c-orange { background: #f59e0b; }
+    .c-purple { background: #8b5cf6; }
+    .c-teal   { background: #14b8a6; }
 
-        .topbar {
-            background: #fff;
-            padding: 0 28px;
-            height: 56px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            box-shadow: 0 1px 4px rgba(0,0,0,.08);
-            position: sticky; top: 0; z-index: 10;
-        }
-        .topbar .brand { font-size: 17px; font-weight: 700; color: #1f2937; }
-        .topbar nav a {
-            color: #4b5563; text-decoration: none; margin-left: 22px; font-size: 14px;
-            padding: 6px 2px; border-bottom: 2px solid transparent;
-        }
-        .topbar nav a:hover, .topbar nav a.active { color: #2563eb; border-bottom-color: #2563eb; }
-        .topbar .user-box { display: flex; align-items: center; gap: 12px; }
-        .topbar .user-box span { color: #6b7280; font-size: 14px; }
-        .topbar .user-box a { color: #ef4444; text-decoration: none; font-size: 14px; }
+    .panel { background: var(--card); border-radius: 12px; padding: 22px 24px; box-shadow: var(--shadow); }
+    .panel h3 { font-size: 15px; margin-bottom: 14px; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
 
-        .container { max-width: 1100px; margin: 28px auto; padding: 0 20px; }
+    .quick-list { display: flex; flex-direction: column; gap: 10px; }
+    .quick-item {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 14px 16px; border-radius: 10px; background: var(--hover);
+        text-decoration: none; color: var(--text); transition: background .15s;
+    }
+    .quick-item:hover { background: var(--primary-bg); }
+    .quick-item .t { font-size: 14px; font-weight: 600; }
+    .quick-item .d { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+    .quick-item .arrow { color: var(--text-3); font-size: 18px; }
 
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 18px;
-            margin-bottom: 28px;
-        }
-        .stat-card {
-            background: #fff; border-radius: 12px; padding: 22px 24px;
-            box-shadow: 0 1px 4px rgba(0,0,0,.06);
-        }
-        .stat-card .num { font-size: 26px; font-weight: 700; color: #1f2937; }
-        .stat-card .label { font-size: 13px; color: #6b7280; margin-top: 2px; }
-    </style>
-</head>
-<body>
-    <div class="topbar">
-        <div class="brand">智能小车管理后台</div>
-        <nav>
-            <a href="{{ url_for('admin.dashboard') }}" class="active">设备总览</a>
-            <a href="{{ url_for('admin.devices_page') }}">设备管理</a>
-            <a href="{{ url_for('admin.logs_page') }}">操作日志</a>
-        </nav>
-        <div class="user-box">
-            <span>admin</span>
-            <a href="{{ url_for('admin.logout') }}">退出</a>
+    .log-item {
+        display: flex; justify-content: space-between; gap: 12px;
+        padding: 10px 0; font-size: 13px; border-bottom: 1px dashed var(--border-2);
+    }
+    .log-item:last-child { border-bottom: none; }
+    .log-item .who { color: var(--text-2); white-space: nowrap; }
+    .log-item .what { flex: 1; color: var(--text); }
+    .log-item .when { color: var(--text-3); white-space: nowrap; }
+</style>
+{% endblock %}
+{% block content %}
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="dot c-blue"></div>
+            <div><div class="num">{{ stats.total }}</div><div class="label">设备总数</div></div>
+        </div>
+        <div class="stat-card">
+            <div class="dot c-green"></div>
+            <div><div class="num">{{ stats.remotes }}</div><div class="label">遥控器</div></div>
+        </div>
+        <div class="stat-card">
+            <div class="dot c-orange"></div>
+            <div><div class="num">{{ stats.cars }}</div><div class="label">小车</div></div>
+        </div>
+        <div class="stat-card">
+            <div class="dot c-purple"></div>
+            <div><div class="num">{{ stats.bound }}</div><div class="label">已绑定</div></div>
+        </div>
+        <div class="stat-card">
+            <div class="dot c-teal"></div>
+            <div><div class="num">{{ stats.online }}</div><div class="label">当前在线</div></div>
         </div>
     </div>
 
-    <div class="container">
-        <div class="stats-grid">
-            <div class="stat-card">
-                <div class="num">{{ stats.total }}</div>
-                <div class="label">设备总数</div>
-            </div>
-            <div class="stat-card">
-                <div class="num">{{ stats.remotes }}</div>
-                <div class="label">遥控器</div>
-            </div>
-            <div class="stat-card">
-                <div class="num">{{ stats.cars }}</div>
-                <div class="label">小车</div>
-            </div>
-            <div class="stat-card">
-                <div class="num">{{ stats.bound }}</div>
-                <div class="label">已绑定</div>
-            </div>
-            <div class="stat-card">
-                <div class="num">{{ stats.online }}</div>
-                <div class="label">在线</div>
+    <div class="two-col">
+        <div class="panel">
+            <h3>快捷入口</h3>
+            <div class="quick-list">
+                <a class="quick-item" href="{{ url_for('admin.devices_page') }}">
+                    <div><div class="t">设备管理</div><div class="d">查看 / 搜索 / 绑定 / 批量操作</div></div>
+                    <span class="arrow">›</span>
+                </a>
+                <a class="quick-item" href="{{ url_for('admin.logs_page') }}">
+                    <div><div class="t">操作日志</div><div class="d">登录与管理操作审计记录</div></div>
+                    <span class="arrow">›</span>
+                </a>
             </div>
         </div>
+        <div class="panel">
+            <h3>最近操作</h3>
+            {% if recent_logs %}
+                {% for lg in recent_logs %}
+                <div class="log-item">
+                    <span class="who">{{ lg.operator }}</span>
+                    <span class="what">{{ lg.action }}{% if lg.target %} · {{ lg.target }}{% endif %}</span>
+                    <span class="when">{{ (lg.created_at or '')[:16] }}</span>
+                </div>
+                {% endfor %}
+            {% else %}
+                <div style="color:var(--text-3);font-size:14px;padding:20px 0;text-align:center">暂无记录</div>
+            {% endif %}
+        </div>
     </div>
-</body>
-</html>
+{% endblock %}

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>{% block title %}智能小车管理后台{% endblock %}</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ESC%3C/text%3E%3C/svg%3E">
+    <style>
+        :root {
+            --bg: #f0f2f5;
+            --card: #ffffff;
+            --text: #1f2937;
+            --text-2: #6b7280;
+            --text-3: #9ca3af;
+            --border: #e5e7eb;
+            --border-2: #f3f4f6;
+            --primary: #2563eb;
+            --primary-bg: #eff6ff;
+            --hover: #f9fafb;
+            --danger: #dc2626;
+            --danger-bg: #fef2f2;
+            --warn: #d97706;
+            --warn-bg: #fffbeb;
+            --ok: #16a34a;
+            --ok-bg: #f0fdf4;
+            --shadow: 0 1px 4px rgba(0,0,0,.06);
+            --shadow-lg: 0 6px 20px rgba(0,0,0,.12);
+            --tag-remote-bg: #d1fae5; --tag-remote-fg: #047857;
+            --tag-car-bg: #ffedd5;    --tag-car-fg: #c2410c;
+            --tag-bound-bg: #dbeafe;  --tag-bound-fg: #1d4ed8;
+            --tag-free-bg: #f3f4f6;   --tag-free-fg: #6b7280;
+            --tag-on-bg: #dcfce7;     --tag-on-fg: #15803d;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111418;
+                --card: #1b1f26;
+                --text: #e5e7eb;
+                --text-2: #9ca3af;
+                --text-3: #6b7280;
+                --border: #2a2f38;
+                --border-2: #232830;
+                --primary: #3b82f6;
+                --primary-bg: #1e293b;
+                --hover: #232830;
+                --danger: #f87171;
+                --danger-bg: #2a1a1a;
+                --warn: #fbbf24;
+                --warn-bg: #2a2312;
+                --ok: #4ade80;
+                --ok-bg: #14261a;
+                --shadow: 0 1px 4px rgba(0,0,0,.3);
+                --shadow-lg: 0 6px 20px rgba(0,0,0,.5);
+                --tag-remote-bg: #113628; --tag-remote-fg: #6ee7b7;
+                --tag-car-bg: #3a2410;    --tag-car-fg: #fdba74;
+                --tag-bound-bg: #1a2b4a;  --tag-bound-fg: #93c5fd;
+                --tag-free-bg: #2a2f38;   --tag-free-fg: #9ca3af;
+                --tag-on-bg: #14351f;     --tag-on-fg: #86efac;
+            }
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+        body { background: var(--bg); color: var(--text); min-height: 100vh; }
+        a { color: var(--primary); }
+
+        /* ===== 顶栏 ===== */
+        .topbar {
+            background: var(--card); padding: 0 24px; height: 56px;
+            display: flex; align-items: center; justify-content: space-between;
+            box-shadow: var(--shadow);
+            position: sticky; top: 0; z-index: 10;
+        }
+        .topbar .brand { font-size: 17px; font-weight: 700; color: var(--text); white-space: nowrap; }
+        .topbar nav { display: flex; }
+        .topbar nav a {
+            color: var(--text-2); text-decoration: none; margin-left: 20px; font-size: 14px;
+            padding: 6px 2px; border-bottom: 2px solid transparent; transition: color .15s;
+        }
+        .topbar nav a:hover, .topbar nav a.active { color: var(--primary); border-bottom-color: var(--primary); }
+        .topbar .user-box { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+        .topbar .user-box span { color: var(--text-2); font-size: 14px; }
+        .topbar .user-box a { color: var(--danger); text-decoration: none; font-size: 14px; }
+
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 20px; }
+
+        /* ===== 通用组件 ===== */
+        .card {
+            background: var(--card); border-radius: 12px; box-shadow: var(--shadow);
+        }
+
+        .btn {
+            border: none; border-radius: 8px; padding: 9px 16px; font-size: 13px;
+            cursor: pointer; text-decoration: none; display: inline-block;
+            transition: filter .15s, transform .05s;
+        }
+        .btn:hover { filter: brightness(1.08); }
+        .btn:active { transform: scale(.97); }
+        .btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+        .btn-primary { background: var(--primary); color: #fff; }
+        .btn-warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); }
+        .btn-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger); }
+        .btn-ok { background: var(--ok-bg); color: var(--ok); }
+        .btn-view { background: var(--primary-bg); color: var(--primary); }
+
+        .tag {
+            display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+            white-space: nowrap;
+        }
+        .tag-remote { background: var(--tag-remote-bg); color: var(--tag-remote-fg); }
+        .tag-car    { background: var(--tag-car-bg); color: var(--tag-car-fg); }
+        .tag-bound  { background: var(--tag-bound-bg); color: var(--tag-bound-fg); }
+        .tag-free   { background: var(--tag-free-bg); color: var(--tag-free-fg); }
+        .tag-online { background: var(--tag-on-bg); color: var(--tag-on-fg); }
+        .tag-offline{ background: var(--tag-free-bg); color: var(--tag-free-fg); }
+
+        .mono { font-family: Consolas, "Cascadia Mono", monospace; }
+
+        /* 表格容器：移动端横向滚动而不撑破布局 */
+        .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 12px; }
+        table.grid {
+            width: 100%; border-collapse: collapse; background: var(--card);
+            border-radius: 12px; overflow: hidden; box-shadow: var(--shadow);
+        }
+        table.grid th {
+            background: var(--hover); color: var(--text-2); font-size: 13px; font-weight: 600;
+            text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--border); white-space: nowrap;
+        }
+        table.grid td {
+            padding: 13px 16px; font-size: 14px; color: var(--text);
+            border-bottom: 1px solid var(--border-2);
+        }
+        table.grid tbody tr { transition: background .12s; }
+        table.grid tbody tr:hover { background: var(--hover); }
+
+        /* 表单控件 */
+        input, select {
+            padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+            font-size: 14px; outline: none; background: var(--card); color: var(--text);
+            transition: border-color .15s;
+        }
+        input:focus, select:focus { border-color: var(--primary); }
+
+        /* Toast */
+        .toast {
+            position: fixed; top: 76px; right: 24px; z-index: 200;
+            padding: 12px 20px; border-radius: 10px; color: #fff;
+            font-size: 14px; box-shadow: var(--shadow-lg);
+            opacity: 0; transform: translateY(-8px); transition: all .25s; pointer-events: none;
+        }
+        .toast.show { opacity: 1; transform: translateY(0); }
+        .toast.ok   { background: #16a34a; }
+        .toast.err  { background: #dc2626; }
+
+        /* 模态框 */
+        .modal-mask {
+            display: none; position: fixed; inset: 0; background: rgba(17,24,39,.55);
+            align-items: center; justify-content: center; z-index: 100; padding: 16px;
+        }
+        .modal-mask.show { display: flex; }
+        .modal {
+            width: 100%; max-width: 440px; background: var(--card); border-radius: 12px;
+            padding: 26px 24px; box-shadow: var(--shadow-lg);
+        }
+        .modal h3 { font-size: 16px; margin-bottom: 18px; }
+        .modal p { font-size: 14px; color: var(--text-2); margin-bottom: 18px; line-height: 1.6; }
+        .modal input[type=text], .modal select {
+            width: 100%; padding: 10px 12px; margin-bottom: 18px;
+        }
+        .modal .btns { display: flex; justify-content: flex-end; gap: 10px; }
+
+        /* 空状态 */
+        .empty {
+            background: var(--card); border-radius: 12px; padding: 60px 0; text-align: center;
+            color: var(--text-3); font-size: 14px; box-shadow: var(--shadow);
+        }
+
+        /* 分页 */
+        .pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+        .pager button {
+            padding: 7px 14px; border: 1px solid var(--border); background: var(--card); color: var(--text);
+            border-radius: 7px; font-size: 13px; cursor: pointer;
+        }
+        .pager button:disabled { opacity: .45; cursor: not-allowed; }
+        .pager .page-info { color: var(--text-2); font-size: 13px; }
+
+        /* 移动端 */
+        @media (max-width: 720px) {
+            .topbar { padding: 0 14px; height: auto; flex-wrap: wrap; padding-top: 10px; padding-bottom: 8px; gap: 4px 0; }
+            .topbar .brand { font-size: 15px; flex: 1; }
+            .topbar nav { order: 3; width: 100%; }
+            .topbar nav a { margin-left: 0; margin-right: 18px; padding: 8px 0 4px; }
+            .container { padding: 0 12px; margin: 16px auto; }
+            .toolbar { flex-wrap: wrap; }
+            .toolbar input { width: 100%; }
+        }
+    </style>
+    {% block head %}{% endblock %}
+</head>
+<body>
+    <div class="topbar">
+        <div class="brand">智能小车管理后台</div>
+        <nav>
+            <a href="{{ url_for('admin.dashboard') }}" class="{% if request.endpoint == 'admin.dashboard' %}active{% endif %}">设备总览</a>
+            <a href="{{ url_for('admin.devices_page') }}" class="{% if request.endpoint == 'admin.devices_page' %}active{% endif %}">设备管理</a>
+            <a href="{{ url_for('admin.logs_page') }}" class="{% if request.endpoint == 'admin.logs_page' %}active{% endif %}">操作日志</a>
+        </nav>
+        <div class="user-box">
+            <span>{{ session.get('admin_user', 'admin') }}</span>
+            <a href="{{ url_for('admin.logout') }}">退出</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% block content %}{% endblock %}
+    </div>
+
+    {% block scripts %}{% endblock %}
+</body>
+</html>

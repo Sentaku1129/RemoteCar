@@ -663,6 +663,51 @@ static void mqtt_joycon_process(cJSON *root, int code)
     }
     break;
 
+    case 600: /* 绑定同步: {"code":600,"data":{"bind":true/false,"mac":"","name":""}}
+               * 遥控器绑定/解绑操作后经当前链路(ESP-NOW/MQTT)下发,
+               * 车端据此实时更新本地绑定状态, 免重启生效 */
+    {
+        if (data_json == NULL)
+        {
+            ESP_LOGE(__func__, "bind sync json invalid");
+            break;
+        }
+
+        cJSON *bind_json = cJSON_GetObjectItem(data_json, "bind");
+        cJSON *mac_json = cJSON_GetObjectItem(data_json, "mac");
+        cJSON *name_json = cJSON_GetObjectItem(data_json, "name");
+
+        if (!cJSON_IsBool(bind_json))
+        {
+            ESP_LOGE(__func__, "bind sync field invalid");
+            break;
+        }
+
+        bool bind = cJSON_IsTrue(bind_json);
+        const char *mac = (mac_json != NULL && mac_json->valuestring != NULL) ? mac_json->valuestring : "";
+        const char *name = (name_json != NULL && name_json->valuestring != NULL) ? name_json->valuestring : "";
+
+        ESP_LOGI(__func__, "bind sync: %s remote[%s] mac[%s]", bind ? "BIND" : "UNBIND", name, mac);
+
+        if (bind)
+        {
+            /* 绑定: 更新对端标识(遥控器 MAC)并拉起 ESP-NOW 应答链路 */
+            snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", mac);
+            g_bind_remote_dev.is_bind = true;
+            espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_RESPONDER, mqtt_event_process);
+        }
+        else
+        {
+            /* 解绑: 安全停车, 清空绑定, 软停机 ESP-NOW
+             * (600 从 espnow 解析回调进来时不能 deinit 删自身任务, 软停机保留任务) */
+            car_safe_stop();
+            g_bind_remote_dev.is_bind = false;
+            memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
+            espnow_soft_stop();
+        }
+    }
+    break;
+
     case 201: /* 灯光控制: {"code":201,"data":true/false} */
     {
         if (data_json == NULL)
@@ -696,8 +741,8 @@ void mqtt_event_process(const char *data)
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
 
-            /* 101(电机)/201(灯光) 为本地手柄控制指令 */
-            if (code == 101 || code == 201)
+            /* 101(电机)/201(灯光)/600(绑定同步) 为本地手柄控制指令 */
+            if (code == 101 || code == 201 || code == 600)
             {
                 mqtt_joycon_process(root, code);
             }

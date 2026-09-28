@@ -20,6 +20,7 @@ static QueueHandle_t s_espnow_rx_queue = NULL;
 static TaskHandle_t s_recv_task_handle = NULL;
 static TaskHandle_t s_send_task_handle = NULL;
 static bool s_espnow_inited = false;
+static volatile bool s_espnow_stopped = false; /* 软停机标志: 任务保留但不再收发 */
 static uint8_t s_peer_mac[ESP_NOW_ETH_ALEN] = {0};
 static bool s_peer_valid = false;
 static espnow_role_t s_role = ESPNOW_ROLE_INITIATOR;
@@ -101,7 +102,7 @@ static void espnow_recv_task(void *arg)
             pkt.data[pkt.len] = 0;
 
             /* 校验来源: 只认绑定的对端 */
-            if (s_peer_valid && memcmp(pkt.mac, s_peer_mac, ESP_NOW_ETH_ALEN) == 0)
+            if (s_peer_valid && !s_espnow_stopped && memcmp(pkt.mac, s_peer_mac, ESP_NOW_ETH_ALEN) == 0)
             {
                 /* 心跳包: {"code":100}, 只用于保活, 不进业务解析 */
                 if (strstr((char *)pkt.data, "\"code\":100") != NULL)
@@ -139,7 +140,7 @@ static void espnow_send_task(void *arg)
     {
         TickType_t now = xTaskGetTickCount();
 
-        if (s_role == ESPNOW_ROLE_INITIATOR)
+        if (s_role == ESPNOW_ROLE_INITIATOR && !s_espnow_stopped)
         {
             if (g_espnow_link_ok)
             {
@@ -186,7 +187,7 @@ static void espnow_send_task(void *arg)
         {
             if (msg.data != NULL)
             {
-                if (!s_peer_valid || esp_now_send(s_peer_mac, (const uint8_t *)msg.data, strlen(msg.data)) != ESP_OK)
+                if (s_espnow_stopped || !s_peer_valid || esp_now_send(s_peer_mac, (const uint8_t *)msg.data, strlen(msg.data)) != ESP_OK)
                 {
                     ESP_LOGW(TAG, "espnow send fail, drop msg");
                 }
@@ -219,40 +220,67 @@ esp_err_t espnow_init(const char *peer_mac_str, espnow_role_t role, void (*parse
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_err_t ret = esp_now_init();
-    if (ret != ESP_OK)
+    if (s_recv_task_handle == NULL && s_send_task_handle == NULL)
     {
-        ESP_LOGE(TAG, "esp_now_init fail: %s", esp_err_to_name(ret));
-        return ret;
+        /* 首次初始化: 创建任务与队列 */
+        esp_err_t ret = esp_now_init();
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "esp_now_init fail: %s", esp_err_to_name(ret));
+            return ret;
+        }
+
+        /* peer 配置: 信道 0 = 跟随当前 STA 信道 (同一路由器天然同信道) */
+        esp_now_peer_info_t peer = {
+            .channel = 0,
+            .ifidx = WIFI_IF_STA,
+            .encrypt = false,
+        };
+        memcpy(peer.peer_addr, s_peer_mac, ESP_NOW_ETH_ALEN);
+        ret = esp_now_add_peer(&peer);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "add peer fail: %s", esp_err_to_name(ret));
+            esp_now_deinit();
+            return ret;
+        }
+
+        s_espnow_tx_queue = xQueueCreate(8, sizeof(espnow_msg_t));
+        s_espnow_rx_queue = xQueueCreate(4, sizeof(espnow_rx_pkt_t));
+        ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
+
+        /* 接收解析任务 + 发送任务 (esp_now_send 非线程安全, 必须串行化) */
+        xTaskCreatePinnedToCore(espnow_recv_task, "espnow_recv", 1024 * 4, NULL, 5, &s_recv_task_handle, 0);
+        xTaskCreatePinnedToCore(espnow_send_task, "espnow_send", 1024 * 4, NULL, 5, &s_send_task_handle, 0);
+    }
+    else
+    {
+        /* 软停机后重新启用: 更新 peer (可能已换了绑定的车) */
+        esp_now_peer_info_t peer = {
+            .channel = 0,
+            .ifidx = WIFI_IF_STA,
+            .encrypt = false,
+        };
+        memcpy(peer.peer_addr, s_peer_mac, ESP_NOW_ETH_ALEN);
+
+        /* 若 peer 已存在则先删 (ESP_ERR_ESPNOW_EXIST) */
+        if (esp_now_is_peer_exist(s_peer_mac))
+        {
+            esp_now_del_peer(s_peer_mac);
+        }
+        esp_err_t ret = esp_now_add_peer(&peer);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "re-add peer fail: %s", esp_err_to_name(ret));
+            return ret;
+        }
     }
 
-    /* peer 配置: 信道 0 = 跟随当前 STA 信道 (同一路由器天然同信道) */
-    esp_now_peer_info_t peer = {
-        .channel = 0,
-        .ifidx = WIFI_IF_STA,
-        .encrypt = false,
-    };
-    memcpy(peer.peer_addr, s_peer_mac, ESP_NOW_ETH_ALEN);
-    ret = esp_now_add_peer(&peer);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "add peer fail: %s", esp_err_to_name(ret));
-        esp_now_deinit();
-        return ret;
-    }
-
-    s_espnow_tx_queue = xQueueCreate(8, sizeof(espnow_msg_t));
-    s_espnow_rx_queue = xQueueCreate(4, sizeof(espnow_rx_pkt_t));
     s_role = role;
     s_parser = parser;
     s_peer_valid = true;
     s_espnow_inited = true;
-
-    ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
-
-    /* 接收解析任务 + 发送任务 (esp_now_send 非线程安全, 必须串行化) */
-    xTaskCreatePinnedToCore(espnow_recv_task, "espnow_recv", 1024 * 4, NULL, 5, &s_recv_task_handle, 0);
-    xTaskCreatePinnedToCore(espnow_send_task, "espnow_send", 1024 * 4, NULL, 5, &s_send_task_handle, 0);
+    s_espnow_stopped = false;
 
     ESP_LOGI(TAG, "espnow inited (%s), peer: %02X%02X%02X%02X%02X%02X",
              s_role == ESPNOW_ROLE_INITIATOR ? "controller" : "car",
@@ -298,6 +326,22 @@ void espnow_deinit(void)
     }
 
     ESP_LOGI(TAG, "espnow deinit");
+}
+
+void espnow_soft_stop(void)
+{
+    if (!s_espnow_inited)
+    {
+        return;
+    }
+
+    s_espnow_stopped = true;
+    s_espnow_inited = false;
+    s_peer_valid = false;
+    g_espnow_link_ok = false;
+    g_espnow_link = ESPNOW_LINK_CLOUD;
+
+    ESP_LOGI(TAG, "espnow soft stop (tasks kept, link fallback to cloud)");
 }
 
 esp_err_t espnow_send_json(const char *json, bool dynamic)

@@ -551,6 +551,39 @@ void mqtt_event_process(const char *data)
         {
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
+
+            /* 600(绑定同步): 车端或其他入口发起的绑定/解绑通知 */
+            if (code == 600)
+            {
+                cJSON *data_json = cJSON_GetObjectItem(root, "data");
+                cJSON *bind_json = cJSON_GetObjectItem(data_json, "bind");
+                cJSON *mac_json = cJSON_GetObjectItem(data_json, "mac");
+
+                if (cJSON_IsBool(bind_json))
+                {
+                    bool bind = cJSON_IsTrue(bind_json);
+                    const char *mac = (mac_json != NULL && mac_json->valuestring != NULL) ? mac_json->valuestring : "";
+                    ESP_LOGI(__func__, "bind sync: %s remote[%s]", bind ? "BIND" : "UNBIND", mac);
+
+                    if (bind)
+                    {
+                        snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", mac);
+                        g_bind_remote_dev.is_bind = true;
+                        espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
+                    }
+                    else
+                    {
+                        g_bind_remote_dev.is_bind = false;
+                        memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
+                        espnow_soft_stop();
+                    }
+                }
+                else
+                {
+                    ESP_LOGE(__func__, "bind sync field invalid");
+                }
+            }
+
             switch (code)
             {
             case 200:

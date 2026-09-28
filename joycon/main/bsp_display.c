@@ -651,6 +651,45 @@ void draw_joystick_visual(uint8_t cx, uint8_t cy, uint8_t r, joystick_normalized
     lcd_fill_circle(cx + dx, cy - dy, 3, 1);
 }
 
+/* 通过当前生效链路 (ESP-NOW 优先, 云端兑底) 发送一条 JSON 消息
+ * data 所有权转移: 两条路径发送失败时均由接收方负责释放 */
+static void link_send_json(char *data)
+{
+    if (g_espnow_link_ok)
+    {
+        espnow_send_json(data, true);
+    }
+    else
+    {
+        mqtt_message_t msg = {
+            .data = data,
+            .dynamic = true,
+        };
+        if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+        {
+            user_free(__func__, data);
+        }
+    }
+}
+
+/* 发送 code 600 绑定同步通知 (bind=true 绑定 / false 解绑)
+ * remote 填本机 MAC, 车端据此更新 g_bind_remote_dev */
+static void send_bind_sync(bool bind)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "code", 600);
+    cJSON *data = cJSON_CreateObject();
+    cJSON_AddBoolToObject(data, "bind", bind);
+    cJSON_AddStringToObject(data, "mac", g_dev_config.dev_mac);
+    cJSON_AddStringToObject(data, "name", g_dev_config.dev_name);
+    cJSON_AddItemToObject(root, "data", data);
+    char *publish = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    link_send_json(publish);
+    ESP_LOGI(__func__, "bind sync sent (bind=%d)", bind);
+}
+
 esp_err_t bind_device(void *arg)
 {
     if (g_wifi_connected)
@@ -679,6 +718,10 @@ esp_err_t bind_device(void *arg)
                 {
                     snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", car->valuestring);
                     g_bind_remote_dev.is_bind = true;
+
+                    /* 通知车同步绑定 (走当前链路, 车可能还未拉起 espnow)
+                     * 必须在 espnow_init 之前发: 否则车端探测包被本地新链路拦截 */
+                    send_bind_sync(true);
 
                     /* 绑定成功即尝试建立 ESP-NOW 直连 (已初始化时为空操作);
                      * remote 若非 MAC 格式会在内部校验失败, 保持 MQTT 链路 */
@@ -729,11 +772,13 @@ esp_err_t unbind_device(void *arg)
             user_free(__func__, resp);
             if (cJSON_GetObjectItem(root, "success") && cJSON_IsTrue(cJSON_GetObjectItem(root, "success")))
             {
+                /* 先通知车同步解绑 (此时 ESP-NOW 可能仍活着, 走低延迟链路)
+                 * 再软停机 espnow: 软停机保留任务, 避免 deinit 后无法再次 init */
+                send_bind_sync(false);
+                espnow_soft_stop();
+
                 memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
                 g_bind_remote_dev.is_bind = false;
-
-                /* 解绑后停止 ESP-NOW, 控制链路回落 MQTT (无绑定时不发送) */
-                espnow_deinit();
 
                 cJSON_Delete(root);
                 vTaskDelete(idle_disp_task_handle);
