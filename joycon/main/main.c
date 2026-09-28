@@ -26,6 +26,7 @@
 #include "bsp_dns.h"
 #include "bsp_http.h"
 #include "bsp_display.h"
+#include "bsp_espnow.h"
 
 #define BEEP_GPIO GPIO_NUM_4
 
@@ -793,7 +794,7 @@ try_get_bind_dev:
             if (success)
             {
                 cJSON *remote = cJSON_GetObjectItem(root, "remote");
-                if (remote != NULL && remote->valuestring != NULL)
+                if (remote != NULL && remote->valuestring != NULL && remote->valuestring[0] != '\0')
                 {
                     g_bind_remote_dev.is_bind = true;
                     snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", remote->valuestring);
@@ -889,6 +890,13 @@ void app_main(void)
         get_device_info();
         get_bind_dev();
         start_mqtt_app();
+
+        /* ESP-NOW 直连链路: remote 即对端 MAC, 探测成功后自动切换本地链路,
+         * 失败或格式非 MAC 时保持 MQTT 云端链路 */
+        if (g_bind_remote_dev.is_bind)
+        {
+            espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
+        }
     }
     else
     {

@@ -13,6 +13,7 @@
 #include "bsp_config.h"
 #include "bsp_key_fsm.h"
 #include "bsp_joystick.h"
+#include "bsp_espnow.h"
 
 #include "lcd_font.h"
 
@@ -678,6 +679,10 @@ esp_err_t bind_device(void *arg)
                 {
                     snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", car->valuestring);
                     g_bind_remote_dev.is_bind = true;
+
+                    /* 绑定成功即尝试建立 ESP-NOW 直连 (已初始化时为空操作);
+                     * remote 若非 MAC 格式会在内部校验失败, 保持 MQTT 链路 */
+                    espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
                 }
                 else
                 {
@@ -726,6 +731,9 @@ esp_err_t unbind_device(void *arg)
             {
                 memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
                 g_bind_remote_dev.is_bind = false;
+
+                /* 解绑后停止 ESP-NOW, 控制链路回落 MQTT (无绑定时不发送) */
+                espnow_deinit();
 
                 cJSON_Delete(root);
                 vTaskDelete(idle_disp_task_handle);
@@ -1134,7 +1142,8 @@ void read_joystick_value_task(void *arg)
         // ESP_LOGI(__func__, "offset L: x=%f y=%f; R: x=%f y=%f", joy_adjust_offset_value.left.x, joy_adjust_offset_value.left.y, joy_adjust_offset_value.right.x, joy_adjust_offset_value.right.y);
         xQueueSend(input_queue, &evt, pdMS_TO_TICKS(50));
 
-        vTaskDelay(pdMS_TO_TICKS(500));
+        /* 本地链路(ESP-NOW)时 50ms 高帧率上报, 云端保持 500ms (MQTT 流量限制) */
+        vTaskDelay(pdMS_TO_TICKS(g_espnow_link_ok ? 50 : 500));
     }
 }
 
@@ -1204,13 +1213,22 @@ void display_task(void *arg)
                             cJSON_AddBoolToObject(root, "data", remote_led_status);
                             cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                             char *publish = cJSON_PrintUnformatted(root);
-                            mqtt_message_t msg = {
-                                .data = publish,
-                                .dynamic = true,
-                            };
-                            if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+
+                            /* 本地链路走 ESP-NOW, 否则走 MQTT 云端 */
+                            if (g_espnow_link_ok)
                             {
-                                user_free(__func__, publish);
+                                espnow_send_json(publish, true);
+                            }
+                            else
+                            {
+                                mqtt_message_t msg = {
+                                    .data = publish,
+                                    .dynamic = true,
+                                };
+                                if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+                                {
+                                    user_free(__func__, publish);
+                                }
                             }
                             cJSON_Delete(root);
                         }
@@ -1251,14 +1269,23 @@ void display_task(void *arg)
                         cJSON_AddItemToObject(root, "data", data);
                         cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                         char *publish = cJSON_PrintUnformatted(root);
-                        mqtt_message_t msg = {
-                            .data = publish,
-                            .dynamic = true,
-                        };
-                        if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+
+                        /* 本地链路走 ESP-NOW (低延迟), 否则走 MQTT 云端 */
+                        if (g_espnow_link_ok)
                         {
-                            ESP_LOGI(__func__, "nor data");
-                            user_free(__func__, publish);
+                            espnow_send_json(publish, true);
+                        }
+                        else
+                        {
+                            mqtt_message_t msg = {
+                                .data = publish,
+                                .dynamic = true,
+                            };
+                            if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+                            {
+                                ESP_LOGI(__func__, "nor data");
+                                user_free(__func__, publish);
+                            }
                         }
                         cJSON_Delete(root);
                     }

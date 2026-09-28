@@ -36,7 +36,7 @@ typedef struct
 
 typedef struct
 {
-    char remote[32];
+    char remote[32];  /* 绑定对端设备标识, 实际为对端 STA MAC "AABBCCDDEEFF", 兼作 ESP-NOW peer 地址 */
     bool is_bind;
 } bind_remote_dev_t;
 

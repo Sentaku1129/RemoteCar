@@ -5,6 +5,7 @@ set (srcs
     "bsp_key_fsm.c"
     "bsp_dns.c"
     "bsp_http.c"
+    "bsp_espnow.c"
 )
 
 set (res

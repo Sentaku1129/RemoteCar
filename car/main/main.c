@@ -26,6 +26,7 @@
 #include "bsp_motor.h"
 #include "bsp_servo.h"
 #include "bsp_light.h"
+#include "bsp_espnow.h"
 #include "sign_api.h"
 
 bool g_wifi_connected = false;
@@ -946,7 +947,7 @@ try_get_bind_dev:
             if (success)
             {
                 cJSON *remote = cJSON_GetObjectItem(root, "remote");
-                if (remote != NULL && remote->valuestring != NULL)
+                if (remote != NULL && remote->valuestring != NULL && remote->valuestring[0] != '\0')
                 {
                     g_bind_remote_dev.is_bind = true;
                     snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", remote->valuestring);
@@ -1026,6 +1027,13 @@ void app_main(void)
         get_device_info();
         get_bind_dev();
         start_mqtt_app();
+
+        /* ESP-NOW 直连链路(应答方): remote 即对端(遥控器) MAC,
+         * 接收探测/控制指令, 解析回调复用 mqtt_event_process, 与 MQTT 链路同格式 */
+        if (g_bind_remote_dev.is_bind)
+        {
+            espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_RESPONDER, mqtt_event_process);
+        }
     }
     else
     {

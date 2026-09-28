@@ -164,6 +164,17 @@ flowchart LR
 - **控制链路为开环**：`mqtt_event_process` 收到下行消息仅解析 `code` 字段（200/300 分支为空），车端不回传执行确认。
 - **菜单导航轴映射**：左摇杆仅取左右、右摇杆仅取上下作为菜单导航事件，与遥控使用的轴（左Y/右X）错开，避免冲突。
 
+### ESP-NOW 本地直连（双链路自动切换）
+
+当遥控器与车在同一局域网（同一路由器 2.4G）时，控制指令自动切换为 **ESP-NOW 直连**，绕过云端；本地链路失效时自动回落 MQTT。两端共用同一份 `bsp_espnow.c/h`：
+
+- **初始化**：绑定结构 `g_bind_remote_dev.remote` 即对端设备标识（实际为 STA MAC，由 `bind_device`/`get_binddev` 从服务器获取）。两端拿到后调用 `espnow_init(remote, role, parser)`，peer 信道设 0 自动跟随当前 STA 信道；菜单内绑定/解绑会同步启动/停止 ESP-NOW。
+- **心跳探测**（`code:100`）：遥控器（INITIATOR）每 500ms 发探测包，车（RESPONDER）原样应答；连续 3 轮无应答判定链路失效，回落云端并以 2s 周期重试本地链路。
+- **链路分流**：`display_task` 发送 code 101/201 时检查 `g_espnow_link_ok`——本地链路走 `espnow_send_json()`，云端走原 `publish_queue`。**报文格式与 MQTT 完全一致**（JSON），车端 `mqtt_event_process` 统一解析，对链路无感知。
+- **帧率自适应**：本地链路时摇杆上报周期从 500ms 提升到 **50ms（20Hz）**，云端保持 500ms。
+- **失控保护**：车端已有 3s 指令看门狗（`cmd_watchdog_feed`），ESP-NOW 控制流同样喂狗；WiFi 断开/MQTT 断开均立即 `car_safe_stop()`。
+- **发送串行化**：`esp_now_send` 非线程安全且可能返回 NO_MEM，所有发送（含心跳应答）收敛到单一发送任务队列。
+
 ### 软件环境
 - **开发框架**: ESP-IDF (Espressif IoT Development Framework)
 - **编程语言**: C (C99/C11 Standard)
