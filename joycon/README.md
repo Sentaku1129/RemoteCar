@@ -77,6 +77,93 @@ LCD 使用 `SPI2_HOST`，SPI 时钟为 8 MHz、SPI Mode 3，仅使用单向 MOSI
 - 未读取到有效 NVS 配置时，设备启动配网流程；控制器提供 SoftAP 和 HTTP 页面用于扫描 WiFi、提交配置及查看状态。
 - WiFi 连接成功后，通过 HTTP 获取设备信息和绑定关系，再使用阿里云 IoT MQTT 建立控制链路。
 
+## 🧩 控制逻辑
+
+### 整体数据流
+
+控制链路为五级流水线，任务之间通过 FreeRTOS 队列解耦，输入采集与事件分发运行在核心 0，UI 与业务处理运行在核心 1：
+
+```mermaid
+flowchart LR
+    subgraph 输入采集
+        A["joystick_task<br/>(10ms, 核心0, 优先级5)"]
+        B["button_task<br/>(10ms, 核心0, 优先级10)"]
+    end
+    subgraph 事件分发
+        C["read_input_value_task<br/>(50ms)"]
+        D["read_joystick_value_task<br/>(500ms)"]
+    end
+    E["display_task<br/>(核心1, 状态机)"]
+    F["publish_queue"]
+    G["mqtt_publish_task<br/>(核心0, 优先级4)"]
+    H["阿里云 IoT MQTT"]
+
+    A -- "joycon_value_L/R<br/>全局变量" --> C & D
+    B -- "key_value[] 全局数组" --> C
+    C -- "input_queue" --> E
+    D -- "type=2 遥控数据" --> E
+    E -- "cJSON 消息" --> F --> G --> H
+```
+
+### 任务一览
+
+| 任务 | 文件 | 周期/触发 | 职责 |
+| --- | --- | --- | --- |
+| `joystick_task` | `bsp_joystick.c` | 10ms | 读取双摇杆 4 路 ADC 并归一化；每约 1s 读一次电池；计算摇杆虚拟按键方向 |
+| `button_task` | `bsp_key_fsm.c` | 10ms | 4 按键状态机轮询（消抖/长按/多击） |
+| `read_input_value_task` | `bsp_display.c` | 50ms | 将摇杆虚拟按键（200ms 节流）与按键 FSM 结果封装为 `input_event_t` 投递 `input_queue`，并联动蜂鸣器 |
+| `read_joystick_value_task` | `bsp_display.c` | 500ms | 取 `左摇杆Y − 左偏移`、`右摇杆X − 右偏移` 组装遥控数据（type=2）入队 |
+| `display_task` | `bsp_display.c` | 事件驱动 | 仪表盘/菜单双模式状态机；仪表盘模式下把遥控数据转为 MQTT 消息发 `publish_queue` |
+| `mqtt_publish_task` | `main.c` | 队列阻塞 | 统一向 `/<ProductKey>/<DeviceName>/user/joycon` 主题 QoS1 发布，并释放动态消息内存 |
+| `beep_task` | `main.c` | 队列阻塞 | 根据 `beep_queue` 消息驱动蜂鸣器（单击短鸣/长按长鸣） |
+
+### 摇杆信号处理链
+
+1. **ADC 采集**：ADC1 12bit + 线拟合校准，10ms 采样一次。
+2. **归一化**：`(raw − 2048) / 2048`，限幅至 [-1, 1]，写入全局 `joycon_value_L/R`。
+3. **偏移补偿**：发送前减去 NVS 保存的校准偏移 `joy_adjust_offset_value`（由"摇杆校准"菜单项采样 100 次取均值得到）。
+4. **虚拟按键**：|x| 或 |y| 超过阈值 `0.3` 时按绝对值更大的轴判方向，得到 `上/下/左/右/空闲` 五态，仅用于菜单导航；进入菜单后有 200ms 事件节流。
+
+### MQTT 控制协议
+
+发布主题：`/<ProductKey>/<DeviceName>/user/joycon`（QoS 1）；订阅主题：`/<ProductKey>/<DeviceName>/user/get`。
+
+**摇杆控制（每 500ms 一帧，需已绑定车辆）**
+
+```json
+{
+  "code": 101,
+  "data": { "left": 0.53, "right": -0.21 },
+  "remote": "<绑定的车辆名>"
+}
+```
+
+`left` 为左摇杆 Y 轴（前进/后退），`right` 为右摇杆 X 轴（转向），均已做偏移补偿。
+
+**车灯开关（BUTTON_0 短按触发）**
+
+```json
+{
+  "code": 201,
+  "data": true,
+  "remote": "<绑定的车辆名>"
+}
+```
+
+`data` 为翻转后的车灯状态布尔值。
+
+### 模式切换
+
+- `display_task` 内部维护 `disp_mode`：0 = 仪表盘（遥控），1 = 设置菜单。
+- 仪表盘下长按 `BUTTON_3`（≥1s）进入菜单；菜单顶层按 `BUTTON_3` 返回仪表盘。
+- 仅仪表盘模式（`disp_mode == 0`）会发送 code 101/201 控制消息；菜单模式下摇杆数据只驱动光标移动，不发车控指令。
+
+### 设计注意点
+
+- **遥控帧率约 2Hz**（`read_joystick_value_task` 500ms 周期），对实时性敏感的场景可从此处调优。
+- **控制链路为开环**：`mqtt_event_process` 收到下行消息仅解析 `code` 字段（200/300 分支为空），车端不回传执行确认。
+- **菜单导航轴映射**：左摇杆仅取左右、右摇杆仅取上下作为菜单导航事件，与遥控使用的轴（左Y/右X）错开，避免冲突。
+
 ### 软件环境
 - **开发框架**: ESP-IDF (Espressif IoT Development Framework)
 - **编程语言**: C (C99/C11 Standard)

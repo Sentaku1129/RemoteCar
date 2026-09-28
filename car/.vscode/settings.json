@@ -22,8 +22,8 @@
   "idf.openOcdConfigs": [
     "board/esp32-wrover-kit-3.3v.cfg"
   ],
-  "idf.portWin": "detect",
-  "idf.currentSetup": "d:\\code\\ESP\\v543\\v5.4.3\\esp-idf",
+  "idf.portWin": "COM6",
+  "idf.currentSetup": "D:\\code\\ESP\\v544\\.espressif\\v5.4.4\\esp-idf",
   "idf.customExtraVars": {
     "IDF_TARGET": "esp32"
   },
@@ -32,5 +32,7 @@
     "--background-index",
     "--query-driver=**",
     "--compile-commands-dir=d:\\code\\ESP\\work\\RemoteCar\\car\\build"
-  ]
+  ],
+  "idf.flashType": "UART",
+  "idf.port": "COM5"
 }

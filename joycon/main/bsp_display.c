@@ -1026,12 +1026,28 @@ void draw_menu_screen(const char *menu_name, disp_menu_t *menu, int len, int sel
 
 typedef struct
 {
+    joystick_normalized_t left;
+    joystick_normalized_t right;
+} joystick_ctrl_t;
+
+typedef struct
+{
     int type; // 0: 摇杆, 1: 按键, 2: 摇杆值
     int id;   // 按键ID
     key_value_t key_val;
     joystick_vatual_button_t joy_val;
-    joystick_normalized_t nor_val;
+    joystick_ctrl_t joy_ctrl;
 } input_event_t;
+
+// 归一化值 [-1,1] 限幅后映射为 [-255,255] 整数（四舍五入）
+static int joy_norm_to_i255(float v)
+{
+    if (v > 1.0f)
+        v = 1.0f;
+    if (v < -1.0f)
+        v = -1.0f;
+    return (int)(v * 255.0f + (v >= 0 ? 0.5f : -0.5f));
+}
 
 QueueHandle_t input_queue;
 
@@ -1103,9 +1119,15 @@ void read_joystick_value_task(void *arg)
     {
         input_event_t evt = {
             .type = 2,
-            .nor_val = {
-                .y = joycon_value_L.y - joy_adjust_offset_value.left.y,
-                .x = joycon_value_R.x - joy_adjust_offset_value.right.x,
+            .joy_ctrl = {
+                .left = {
+                    .x = joycon_value_L.x - joy_adjust_offset_value.left.x,
+                    .y = joycon_value_L.y - joy_adjust_offset_value.left.y,
+                },
+                .right = {
+                    .x = joycon_value_R.x - joy_adjust_offset_value.right.x,
+                    .y = joycon_value_R.y - joy_adjust_offset_value.right.y,
+                },
             },
         };
 
@@ -1218,8 +1240,14 @@ void display_task(void *arg)
                         cJSON *root = cJSON_CreateObject();
                         cJSON_AddNumberToObject(root, "code", 101);
                         cJSON *data = cJSON_CreateObject();
-                        cJSON_AddNumberToObject(data, "left", evt.nor_val.y);
-                        cJSON_AddNumberToObject(data, "right", evt.nor_val.x);
+                        cJSON *left = cJSON_CreateObject();
+                        cJSON_AddNumberToObject(left, "x", joy_norm_to_i255(evt.joy_ctrl.left.x));
+                        cJSON_AddNumberToObject(left, "y", joy_norm_to_i255(evt.joy_ctrl.left.y));
+                        cJSON *right = cJSON_CreateObject();
+                        cJSON_AddNumberToObject(right, "x", joy_norm_to_i255(evt.joy_ctrl.right.x));
+                        cJSON_AddNumberToObject(right, "y", joy_norm_to_i255(evt.joy_ctrl.right.y));
+                        cJSON_AddItemToObject(data, "left", left);
+                        cJSON_AddItemToObject(data, "right", right);
                         cJSON_AddItemToObject(root, "data", data);
                         cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                         char *publish = cJSON_PrintUnformatted(root);

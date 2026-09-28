@@ -17,6 +17,7 @@
 #include "mqtt_client.h"
 #include "esp_http_client.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 #include "cJSON.h"
 
 #include "bsp_dns.h"
@@ -40,6 +41,17 @@ esp_timer_handle_t g_cmd_watchdog_timer = NULL;
 
 /* 失控保护: 3s 内未收到手柄指令自动停车 */
 #define CMD_WATCHDOG_TIMEOUT_US (3 * 1000000ULL)
+
+/* 双摇杆参数 */
+#define JOY_FULL_SCALE 255   /* 摇杆满量程 */
+#define JOY_DEADZONE    10   /* 摇杆回中死区, 消除抖动 */
+
+/* BOOT0(GPIO0) 长按恢复出厂: 低电平有效, 内部上拉, 按住 3s 触发 */
+#define BOOT0_GPIO               GPIO_NUM_0
+#define BOOT0_ACTIVE_LEVEL       0
+#define BOOT0_HOLD_TIME_MS       3000
+#define BOOT0_DEBOUNCE_MS        50   /* 采样周期兼作消抖 */
+#define BOOT0_TASK_STACK         2048
 
 static void car_safe_stop(void)
 {
@@ -75,6 +87,84 @@ static void cmd_watchdog_feed(void)
     else
     {
         esp_timer_start_once(g_cmd_watchdog_timer, CMD_WATCHDOG_TIMEOUT_US);
+    }
+}
+
+static void check_factory_reset(void)
+{
+    gpio_config_t boot0_config = {
+        .pin_bit_mask = 1ULL << BOOT0_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&boot0_config));
+}
+
+/* 恢复出厂前善后: 停车 + 回舵 + 关灯 + 断开 MQTT, 再擦除 NVS 重启 */
+static void factory_reset(void)
+{
+    ESP_LOGW(__func__, "BOOT0 held %d ms, factory reset!", BOOT0_HOLD_TIME_MS);
+
+    /* 安全停车, 防止擦写期间小车失控 */
+    car_safe_stop();
+    bsp_light_set(false);
+
+    if (g_mqtt_client != NULL)
+    {
+        esp_mqtt_client_stop(g_mqtt_client);
+    }
+
+    /* 断开 WiFi, 避免擦除 NVS 期间触发重连逻辑 */
+    esp_wifi_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    esp_err_t ret = nvs_flash_erase();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(__func__, "nvs erase fail: %s", esp_err_to_name(ret));
+    }
+    else
+    {
+        ESP_LOGI(__func__, "nvs erased, will enter provision mode after restart");
+    }
+
+    esp_restart();
+}
+
+/* BOOT0 长按检测: 连续低电平达到 BOOT0_HOLD_TIME_MS 触发恢复出厂
+ * 用状态机而非一次性读取: 松手或抖动会立即清零计时, 避免累计误触发 */
+static void boot0_detect_task(void *arg)
+{
+    int held_ms = 0;
+
+    while (1)
+    {
+        if (gpio_get_level(BOOT0_GPIO) == BOOT0_ACTIVE_LEVEL)
+        {
+            held_ms += BOOT0_DEBOUNCE_MS;
+            if (held_ms >= BOOT0_HOLD_TIME_MS)
+            {
+                factory_reset();
+            }
+        }
+        else
+        {
+            held_ms = 0;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(BOOT0_DEBOUNCE_MS));
+    }
+}
+
+static void boot0_init(void)
+{
+    check_factory_reset();
+
+    if (xTaskCreate(boot0_detect_task, "boot0_det", BOOT0_TASK_STACK, NULL, 5, NULL) != pdPASS)
+    {
+        ESP_LOGE(__func__, "boot0 detect task create fail");
     }
 }
 
@@ -519,25 +609,53 @@ static void mqtt_joycon_process(cJSON *root, int code)
 
     switch (code)
     {
-    case 101: /* 电机控制: {"code":101,"data":{"left":-255~255,"right":-255~255}} */
+    case 101: /* 双摇杆控制: {"code":101,"data":{"left":{"x":,"y":},"right":{"x":,"y":}},"remote":""}
+               * 左摇杆 Y 轴: 油门 -255~255 (正=前进, 负=后退), 驱动两个后轮电机
+               * 右摇杆 X 轴: 转向 -255~255 (负=左转, 正=右转), 映射到舵机角度 */
     {
-        cJSON *left_json = cJSON_GetObjectItem(data_json, "left");
-        cJSON *right_json = cJSON_GetObjectItem(data_json, "right");
+        /* 绑定校验: remote 字段非空时, 必须与已绑定遥控器一致才执行 */
+        // cJSON *remote_json = cJSON_GetObjectItem(root, "remote");
+        // if (cJSON_IsString(remote_json) && remote_json->valuestring[0] != '\0')
+        // {
+        //     if (!g_bind_remote_dev.is_bind || strcmp(remote_json->valuestring, g_bind_remote_dev.remote) != 0)
+        //     {
+        //         ESP_LOGW(__func__, "remote[%s] not bound, ignore cmd", remote_json->valuestring);
+        //         break;
+        //     }
+        // }
 
-        if (data_json == NULL || left_json == NULL || right_json == NULL)
+        cJSON *left_y = cJSON_GetObjectItem(cJSON_GetObjectItem(data_json, "left"), "y");
+        cJSON *right_x = cJSON_GetObjectItem(cJSON_GetObjectItem(data_json, "right"), "x");
+
+        if (data_json == NULL || left_y == NULL || right_x == NULL)
         {
-            ESP_LOGE(__func__, "motor ctrl json invalid, stop car");
-            car_stop();
+            ESP_LOGE(__func__, "joycon json invalid, stop car");
+            car_safe_stop();
             break;
         }
 
-        int left = left_json->valueint;
-        int right = right_json->valueint;
+        int throttle = left_y->valueint; /* 油门 */
+        int steer = right_x->valueint;   /* 转向 */
 
-        /* 钳位到 -255 ~ 255 (bsp_motor_set 内部也会钳位, 此处仅为了日志准确) */
-        ESP_LOGI(__func__, "motor ctrl: left=%d, right=%d", left, right);
-        bsp_motor_set(MOTOR_LEFT, left);
-        bsp_motor_set(MOTOR_RIGHT, right);
+        /* 摇杆回中死区, 消除中心位置抖动 */
+        if (throttle > -JOY_DEADZONE && throttle < JOY_DEADZONE)
+        {
+            throttle = 0;
+        }
+        if (steer > -JOY_DEADZONE && steer < JOY_DEADZONE)
+        {
+            steer = 0;
+        }
+
+        ESP_LOGI(__func__, "joycon: throttle=%d, steer=%d", throttle, steer);
+
+        /* 油门 -> 两个后轮电机同速 (bsp_motor_set 内部钳位 ±255, 换向先断 PWM) */
+        bsp_motor_set(MOTOR_LEFT, throttle);
+        bsp_motor_set(MOTOR_RIGHT, throttle);
+
+        /* 转向 -255~255 -> 舵机角度 STEER_LEFT_ANGLE ~ STEER_RIGHT_ANGLE */
+        int angle = STEER_CENTER_ANGLE + steer * (STEER_RIGHT_ANGLE - STEER_CENTER_ANGLE) / JOY_FULL_SCALE;
+        bsp_servo_set_angle(angle);
 
         /* 收到有效电机指令, 喂看门狗 */
         cmd_watchdog_feed();
@@ -708,7 +826,7 @@ static void get_device_info()
     char *resp = user_malloc(256, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const char *url = HTTPS_HOST "/register_device";
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddNumberToObject(root, "type", 1);
+    cJSON_AddNumberToObject(root, "type", 2);   // 1: 遥控器 2: 车
     cJSON_AddStringToObject(root, "mac", g_dev_config.dev_mac);
     cJSON_AddStringToObject(root, "name", g_dev_config.dev_name);
     char *body = cJSON_PrintUnformatted(root);
@@ -878,6 +996,8 @@ void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+
+    boot0_init();
 
 
     esp_netif_init();
