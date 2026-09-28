@@ -1,5 +1,9 @@
-import json
-import sqlite3
+"""SQLite 数据库备份/恢复工具（手动运行）
+
+用法：python -m app.tools.backup        # 备份（时间戳命名）
+备份目录固定 backups/，库路径以 .env 的 DATABASE_PATH 为准。
+仅适用于 SQLite 后端；D1 后端数据在云端，无需本地备份。
+"""
 import shutil
 import os
 import sys
@@ -20,36 +24,13 @@ logger = get_logger("backup")
 class DatabaseBackup:
     """数据库备份和恢复工具"""
 
-    def __init__(self, config_path: str = "database_config.json"):
-        # database_path 从 settings(.env) 读取；升级开关与备份目录读 database_config.json
-        self.config_path = str(BASE_DIR / config_path) if not os.path.isabs(config_path) else config_path
+    def __init__(self):
         self.database_path = settings.DATABASE_PATH
-
-        if os.path.exists(self.config_path):
-            with open(self.config_path, 'r', encoding='utf-8') as f:
-                database_config = json.load(f)
-                self.back_up = database_config.get("back_up", False)
-                self.backup_dir = str(BASE_DIR / database_config.get("backup_dir", "backups"))
-        else:
-            self.back_up = False
-            self.backup_dir = "backups"
-            self.save_config()
+        self.backup_dir = str(BASE_DIR / "backups")
 
         # 确保备份目录存在
         os.makedirs(self.backup_dir, exist_ok=True)
         logger.info("备份工具就绪: db=%s, dir=%s", self.database_path, self.backup_dir)
-
-    def save_config(self):
-        """保存配置到文件（database_path 以 .env 为准，此处不写）"""
-        config = {
-            "back_up": self.back_up,
-            "backup_dir": self.backup_dir
-        }
-
-        with open(self.config_path, 'w', encoding='utf-8') as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
-
-        logger.info("配置已保存到: %s", self.config_path)
 
     def backup_database(self, backup_name: Optional[str] = None) -> str:
         """备份数据库，未指定文件名时自动生成带时间戳的名字"""
@@ -116,33 +97,6 @@ class DatabaseBackup:
                 logger.info("已回滚到恢复前状态")
             raise
 
-    def updata_database(self, backup_name: Optional[str] = None) -> str:
-        """结构升级：备份后为 devices 表补充 name 列（幂等），完成后回写开关"""
-        file_path = self.backup_database(backup_name)
-        if not self.back_up:
-            return file_path
-
-        conn = sqlite3.connect(self.database_path)
-        try:
-            cursor = conn.cursor()
-            cursor.execute("PRAGMA table_info(devices)")
-            columns = [col[1] for col in cursor.fetchall()]
-
-            if "name" not in columns:
-                cursor.execute("ALTER TABLE devices ADD COLUMN name VARCHAR(50) NOT NULL DEFAULT 'name'")
-                cursor.execute("CREATE INDEX IF NOT EXISTS idx_name ON devices(name)")
-                conn.commit()
-
-            self.back_up = False
-            self.save_config()
-        except Exception:
-            conn.rollback()
-            logger.error("数据库升级异常，备份文件: %s", file_path)
-            raise
-        finally:
-            conn.close()
-        return file_path
-
 
 if __name__ == '__main__':
-    DatabaseBackup().updata_database("backup.db")
+    DatabaseBackup().backup_database()
