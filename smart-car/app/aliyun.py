@@ -1,3 +1,6 @@
+import base64
+import json
+
 from alibabacloud_iot20180120.client import Client as Iot20180120Client
 from alibabacloud_credentials.client import Client as CredentialClient
 from alibabacloud_tea_openapi import models as open_api_models
@@ -94,3 +97,25 @@ class AliMQTT:
         except Exception as e:
             logger.warning("查询设备状态失败: %s, 错误: %s", device_name, e)
             return None
+
+    def pub_to_device(self, iot_instance_id: str, product_key: str, device_name: str,
+                      topic_short: str, payload: dict, qos: int = 1) -> dict:
+        """经 Pub API 向设备自定义 topic 发消息（OTA 下发等），返回响应 body"""
+        request = iot_20180120_models.PubRequest(
+            iot_instance_id=iot_instance_id,
+            product_key=product_key,
+            topic_full_name=f"/{product_key}/{device_name}/user/{topic_short}",
+            message_content=base64.b64encode(json.dumps(payload).encode()).decode(),
+            qos=qos,
+        )
+        try:
+            response = self.client.pub_with_options(
+                request, util_models.RuntimeOptions()).to_map()
+            body = response.get("body", {})
+            if body.get("Success") is not True:
+                logger.error("Pub 失败 %s/%s: %s", product_key, device_name,
+                             body.get("ErrorMessage"))
+            return body
+        except Exception as e:
+            logger.error("Pub 异常 %s/%s: %s", product_key, device_name, e)
+            return {"Success": False, "ErrorMessage": str(e)}

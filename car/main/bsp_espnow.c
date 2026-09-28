@@ -6,7 +6,7 @@
 #include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queues.h"
+#include "freertos/queue.h"
 
 #include "bsp_espnow.h"
 
@@ -60,7 +60,16 @@ static bool mac_str_to_bytes(const char *str, uint8_t *out)
     }
     return true;
 }
-
+/* ---------------- 发送回调: 发送失败时输出诊断 ---------------- */
+static void espnow_send_cb(const uint8_t *mac_addr, esp_now_send_status_t status)
+{
+    if (status != ESP_NOW_SEND_SUCCESS)
+    {
+        /* 持续 FAIL 说明对端不可达: MAC 错误 / 信道不一致 / 对端休眠 */
+        ESP_LOGW(TAG, "send to %02X%02X%02X%02X%02X%02X fail (status=%d)",
+                 mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5], status);
+    }
+}
 /* ---------------- 接收回调 (WiFi 任务上下文) ---------------- */
 static void espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
@@ -230,6 +239,11 @@ esp_err_t espnow_init(const char *peer_mac_str, espnow_role_t role, void (*parse
             return ret;
         }
 
+        /* 关键: 关闭 WiFi 省电! 默认 WIFI_PS_MIN_MODEM 下射频间歇休眠,
+         * ESP-NOW 单播帧大部分被丢弃, 链路永远建立不起来 */
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        ESP_LOGI(TAG, "wifi power save disabled for esp-now");
+
         /* peer 配置: 信道 0 = 跟随当前 STA 信道 (同一路由器天然同信道) */
         esp_now_peer_info_t peer = {
             .channel = 0,
@@ -248,6 +262,7 @@ esp_err_t espnow_init(const char *peer_mac_str, espnow_role_t role, void (*parse
         s_espnow_tx_queue = xQueueCreate(8, sizeof(espnow_msg_t));
         s_espnow_rx_queue = xQueueCreate(4, sizeof(espnow_rx_pkt_t));
         ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
+        esp_now_register_send_cb(espnow_send_cb);
 
         /* 接收解析任务 + 发送任务 (esp_now_send 非线程安全, 必须串行化) */
         xTaskCreatePinnedToCore(espnow_recv_task, "espnow_recv", 1024 * 4, NULL, 5, &s_recv_task_handle, 0);
@@ -300,6 +315,7 @@ void espnow_deinit(void)
     s_peer_valid = false;
     g_espnow_link_ok = false;
     g_espnow_link = ESPNOW_LINK_CLOUD;
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     esp_now_unregister_recv_cb();
     esp_now_deinit();
 
@@ -340,6 +356,9 @@ void espnow_soft_stop(void)
     s_peer_valid = false;
     g_espnow_link_ok = false;
     g_espnow_link = ESPNOW_LINK_CLOUD;
+
+    /* 恢复省电模式 (遥控器电池供电时降低功耗) */
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 
     ESP_LOGI(TAG, "espnow soft stop (tasks kept, link fallback to cloud)");
 }

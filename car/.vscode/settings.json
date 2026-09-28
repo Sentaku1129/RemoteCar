@@ -34,5 +34,5 @@
     "--compile-commands-dir=d:\\code\\ESP\\work\\RemoteCar\\car\\build"
   ],
   "idf.flashType": "UART",
-  "idf.port": "COM5"
+  "idf.port": "COM6"
 }

@@ -228,6 +228,21 @@ python main.py
 - 使用 `secrets.compare_digest` 防时序攻击，登录跳转仅允许站内路径（防开放重定向）；
 - 删除云端设备失败不阻塞本地删除，返回 `cloud_deleted` 标志供提示。
 
+### 7. `app/r2.py` + OTA — 固件管理与远程升级 ✨
+
+固件存储在 Cloudflare R2（桶 `smartcar`，公开域 `ota.sentaku.trade`，对象键为随机名不泄漏原始文件名）。「固件管理」页上传/删除固件；「设备管理」页对在线设备点 OTA 选择固件下发，阿里云 Pub API 经 MQTT 推送 `code=600` + `data.url`，设备下载升级。
+
+| API | 说明 |
+| :--- | :--- |
+| `POST /admin/api/firmwares/upload` | 表单 file/version/type(car|joycon)/remark → R2 + 元数据入库 |
+| `GET /admin/api/firmwares` / `DELETE /admin/api/firmwares/<id>` | 列表 / 删除（含 R2 对象） |
+| `POST /admin/api/ota/send` | `{firmware_id, device_ids}` → Pub 下发 code=600+url（小车 user/joycon，遥控器 user/get） |
+| `GET /admin/api/ota/tasks` | 下发记录 |
+
+下发消息：`{"code":600,"url":"https://ota.sentaku.trade/firmware/..."}`（扁平结构，固件直接取 `url` 字段下载升级）
+
+相关配置：`R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` / `R2_PUBLIC_URL`；依赖 `boto3`。
+
 ## 📡 API 接口文档
 
 > 📄 完整的机器可读接口定义见 [`docs/openapi.yaml`](docs/openapi.yaml)（OpenAPI 3.0，21 个操作，可直接导入 Apifox / Postman / Swagger）。

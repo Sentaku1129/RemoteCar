@@ -138,6 +138,19 @@
         </div>
     </div>
 
+    <!-- OTA 下发 -->
+    <div class="modal-mask" id="ota-modal">
+        <div class="modal">
+            <h3>固件更新</h3>
+            <p id="ota-device-info"></p>
+            <select id="ota-fw"></select>
+            <div class="btns">
+                <button class="btn" style="background:var(--hover);color:var(--text)" onclick="closeModal('ota-modal')">取消</button>
+                <button class="btn btn-primary" onclick="submitOta()">下发更新</button>
+            </div>
+        </div>
+    </div>
+
     <div class="selected-summary" id="selected-summary"></div>
     <div class="toast" id="toast"></div>
 
@@ -176,6 +189,10 @@
     }
 
     function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+    function fmtSize(b) {
+        return b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : (b / 1024).toFixed(0) + ' KB';
+    }
 
     async function loadDevices() {
         const type = document.getElementById('filter-type').value;
@@ -242,6 +259,7 @@
                     <a class="btn btn-view" href="/admin/devices/${d.id}">详情</a>
                     <button class="btn btn-ok" onclick="openRename(${d.id})">改名</button>
                     ${d.is_bound ? `<button class="btn btn-warn" onclick="unbindDevice(${d.id})">解绑</button>` : ''}
+                    ${d.is_online === 1 ? `<button class="btn btn-primary" onclick="otaDevice(${d.id})">OTA</button>` : ''}
                     <button class="btn btn-danger" onclick="openDelete(${d.id})">删除</button>
                 </td>
             </tr>`).join('');
@@ -354,6 +372,57 @@
             loadDevices();
         } else {
             toast(json.error || '删除失败', false);
+        }
+    }
+
+    // ===== OTA：在设备页直接下发 =====
+    let otaDeviceId = null;
+
+    async function otaDevice(id) {
+        const d = currentDevices.find(x => x.id === id);
+        if (!d) return;
+        otaDeviceId = id;
+        document.getElementById('ota-device-info').innerHTML =
+            `向 <b>${esc(d.name)}</b> (<span class="mono">${esc(d.device_name)}</span>) 下发固件更新`;
+
+        // 按设备类型筛选固件：小车→car，遥控器→joycon
+        const fwType = d.type === 2 ? 'car' : 'joycon';
+        const sel = document.getElementById('ota-fw');
+        sel.innerHTML = '<option value="">加载中...</option>';
+        document.getElementById('ota-modal').classList.add('show');
+
+        try {
+            const res = await fetch(`/admin/api/firmwares?type=${fwType}`);
+            if (res.status === 401) { location.href = '/admin/login'; return; }
+            const json = await res.json();
+            const fws = json.data || [];
+            if (!fws.length) {
+                sel.innerHTML = `<option value="">无${d.type === 2 ? '小车' : '遥控器'}固件，请先上传</option>`;
+                return;
+            }
+            sel.innerHTML = fws.map(f =>
+                `<option value="${f.id}">v${esc(f.version)} · ${fmtSize(f.size)} · ${esc((f.created_at || '').slice(5, 10))}${f.remark ? ' · ' + esc(f.remark) : ''}</option>`
+            ).join('');
+        } catch (e) {
+            sel.innerHTML = '<option value="">固件加载失败</option>';
+        }
+    }
+
+    async function submitOta() {
+        const fwId = document.getElementById('ota-fw').value;
+        if (!fwId) { toast('请选择固件', false); return; }
+        const res = await fetch('/admin/api/ota/send', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({firmware_id: Number(fwId), device_ids: [otaDeviceId]})
+        });
+        const json = await res.json();
+        if (json.success && json.sent > 0) {
+            toast('更新已下发，设备将自动下载升级');
+            closeModal('ota-modal');
+        } else {
+            const err = (json.results && json.results[0] && json.results[0].error) || json.error;
+            toast(err || '下发失败', false);
         }
     }
 

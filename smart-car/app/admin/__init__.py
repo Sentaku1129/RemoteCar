@@ -127,6 +127,12 @@ def logs_page():
     return flask.render_template("logs.html")
 
 
+@admin_bp.route("/firmware")
+@login_required
+def firmware_page():
+    return flask.render_template("firmware.html")
+
+
 @admin_bp.route("/api/auth-challenge", methods=["GET"])
 def api_auth_challenge():
     """发放登录挑战（salt+nonce）"""
@@ -207,11 +213,15 @@ def api_rename_device(device_id: int):
 @admin_bp.route("/api/devices/<int:device_id>/unbind", methods=["POST"])
 @login_required
 def api_unbind_device(device_id: int):
-    result = get_db().admin_unbind_device(device_id)
+    db = get_db()
+    device = db.get_device_detail(device_id)
+    result = db.admin_unbind_device(device_id)
     if result is None:
         return flask.jsonify({"success": False, "error": "设备不存在或未绑定"}), 404
-    audit("unbind", target=str(device_id), detail=f"对端: {result}")
-    return flask.jsonify({"success": True, "remote": result})
+    # code=800 绑定同步：通知双方设备实时解绑（免重启生效）
+    pushed = _push_bind_sync(device, result, bind=False)
+    audit("unbind", target=str(device_id), detail=f"对端: {result}, 同步推送: {pushed}")
+    return flask.jsonify({"success": True, "remote": result, "pushed": pushed})
 
 
 @admin_bp.route("/api/devices/bind", methods=["POST"])
@@ -224,11 +234,16 @@ def api_bind_device():
     if not remote_id or not car_id or remote_id == car_id:
         return flask.jsonify({"success": False, "error": "请提供遥控器ID和小车ID"}), 400
 
-    result = get_db().admin_bind_device(int(remote_id), int(car_id))
+    db = get_db()
+    result = db.admin_bind_device(int(remote_id), int(car_id))
     if result is None:
         return flask.jsonify({"success": False, "error": "设备不存在、类型不匹配或已被绑定"}), 400
-    audit("bind", target=f"{remote_id}+{car_id}", detail=f"小车: {result}")
-    return flask.jsonify({"success": True, "car": result})
+    # code=800 绑定同步：通知双方设备实时建立绑定
+    remote_dev = db.get_device_detail(int(remote_id))
+    car_mac = db.get_device_detail(int(car_id))["device_name"] if db.get_device_detail(int(car_id)) else result
+    pushed = _push_bind_sync(remote_dev, car_mac, bind=True)
+    audit("bind", target=f"{remote_id}+{car_id}", detail=f"小车: {result}, 同步推送: {pushed}")
+    return flask.jsonify({"success": True, "car": result, "pushed": pushed})
 
 
 def _parse_id_list(data: dict, limit: int = 100):
@@ -308,13 +323,21 @@ def api_batch_unbind_devices():
         logger.exception("批量解绑事务失败")
         return flask.jsonify({"success": False, "error": f"批量解绑失败（已回滚）: {e}"}), 500
 
+    # code=800 绑定同步：逐台通知设备实时解绑（失败不影响结果）
+    pushed = 0
+    for device_id, peer_mac in result["unbound"]:
+        dev = get_db().get_device_detail(device_id)
+        if dev:
+            pushed += _push_bind_sync(dev, peer_mac, bind=False)
+
     audit("batch_unbind", target=f"{len(result['unbound'])}台",
-          detail=f"成功 {len(result['unbound'])}，失败 {len(result['failed'])}")
+          detail=f"成功 {len(result['unbound'])}，失败 {len(result['failed'])}，推送 {pushed}")
     return flask.jsonify({
         "success": True,
         "unbound_count": len(result["unbound"]),
         "unbound": [{"id": i, "remote": r} for i, r in result["unbound"]],
         "failed": result["failed"],
+        "pushed": pushed,
     })
 
 
@@ -393,3 +416,165 @@ def api_logs():
         page, page_size = 1, 50
     result = get_db().list_admin_logs(page=page, page_size=page_size)
     return flask.jsonify({"success": True, **result})
+
+
+# ==================== OTA 固件管理 ====================
+
+@admin_bp.route("/api/firmwares", methods=["GET"])
+@login_required
+def api_list_firmwares():
+    fw_type = flask.request.args.get("type")
+    return flask.jsonify({"success": True, "data": get_db().list_firmwares(fw_type)})
+
+
+@admin_bp.route("/api/firmwares/upload", methods=["POST"])
+@login_required
+def api_upload_firmware():
+    """上传固件到 R2 并登记元数据。表单字段：file, version, type(car/joycon), remark"""
+    import hashlib
+    from app import r2
+
+    f = flask.request.files.get("file")
+    version = (flask.request.form.get("version") or "").strip()
+    fw_type = (flask.request.form.get("type") or "").strip()
+    remark = (flask.request.form.get("remark") or "").strip()[:200]
+
+    if not f or not f.filename:
+        return flask.jsonify({"success": False, "error": "缺少文件"}), 400
+    if not version or fw_type not in ("car", "joycon"):
+        return flask.jsonify({"success": False, "error": "需要 version 和 type(car/joycon)"}), 400
+    if not f.filename.endswith(".bin"):
+        return flask.jsonify({"success": False, "error": "仅支持 .bin 固件文件"}), 400
+
+    content = f.read()
+    if len(content) > 4 * 1024 * 1024:
+        return flask.jsonify({"success": False, "error": "固件超过 4MB（分区上限 1.5MB，请检查）"}), 400
+
+    key = r2.object_key(fw_type)
+    md5 = hashlib.md5(content).hexdigest()
+    try:
+        r2.upload(key, content)
+    except r2.R2Error as e:
+        return flask.jsonify({"success": False, "error": f"R2 上传失败: {e}"}), 500
+
+    fw_id = get_db().add_firmware(fw_type, version, f.filename, key, len(content), md5, remark)
+    audit("fw_upload", target=key, detail=f"v{version} {len(content)}B md5={md5[:8]}")
+    return flask.jsonify({"success": True, "id": fw_id, "key": key, "size": len(content), "md5": md5})
+
+
+@admin_bp.route("/api/firmwares/<int:firmware_id>", methods=["DELETE"])
+@login_required
+def api_delete_firmware(firmware_id: int):
+    from app import r2
+    key = get_db().delete_firmware(firmware_id)
+    if key is None:
+        return flask.jsonify({"success": False, "error": "固件不存在"}), 404
+    try:
+        r2.delete(key)
+    except r2.R2Error as e:
+        logger.warning("R2 对象删除失败（记录已删）: %s", e)
+    audit("fw_delete", target=key)
+    return flask.jsonify({"success": True})
+
+
+def _push_bind_sync(device: dict, peer_mac: str, bind: bool) -> int:
+    """问两端设备 Pub code=800 绑定同步消息，返回成功台数。
+
+    消息格式（与固件 case 800 对齐）:
+      {"code":800,"data":{"bind":true/false,"mac":"对端MAC","name":"对端名称"}}
+    小车发 user/joycon，遥控器发 user/get。
+    """
+    if not device or not peer_mac:
+        return 0
+    db = get_db()
+    peer_dev = db.get_device_detail_by_mac(peer_mac)
+    payload = {"code": 800, "data": {
+        "bind": bind,
+        "mac": peer_mac,
+        "name": (peer_dev or {}).get("name", ""),
+    }}
+
+    sent = 0
+    targets = [device]
+    if peer_dev:
+        targets.append(peer_dev)
+    for dev in targets:
+        topic = "joycon" if dev["type"] == 2 else "get"
+        try:
+            body = get_mqtt().pub_to_device(
+                iot_instance_id=settings.ALI_IOT_INSTANCE_ID,
+                product_key=dev["product_key"],
+                device_name=dev["device_name"],
+                topic_short=topic,
+                payload=payload,
+            )
+            if body.get("Success") is True:
+                sent += 1
+            else:
+                logger.warning("绑定同步推送失败 %s: %s", dev["device_name"],
+                               body.get("ErrorMessage"))
+        except Exception as e:
+            logger.error("绑定同步推送异常 %s: %s", dev.get("device_name"), e)
+    return sent
+
+
+@admin_bp.route("/api/ota/send", methods=["POST"])
+@login_required
+def api_ota_send():
+    """
+    向设备下发 OTA：code=600 + url（固件公开下载地址）。
+    body: {"firmware_id": 1, "device_ids": [1,2]}
+    小车发 user/joycon，遥控器发 user/get（与各自订阅一致）。
+    """
+    from app import r2
+
+    data = flask.request.get_json(silent=True) or {}
+    firmware_id = data.get("firmware_id")
+    device_ids = data.get("device_ids") or []
+    if not firmware_id or not isinstance(device_ids, list) or not device_ids:
+        return flask.jsonify({"success": False, "error": "需要 firmware_id 和 device_ids"}), 400
+    if len(device_ids) > 50:
+        return flask.jsonify({"success": False, "error": "单次不超过 50 台"}), 400
+
+    db = get_db()
+    fw = db.get_firmware(int(firmware_id))
+    if not fw:
+        return flask.jsonify({"success": False, "error": "固件不存在"}), 404
+
+    try:
+        url = r2.public_url(fw["r2_key"])
+    except r2.R2Error as e:
+        return flask.jsonify({"success": False, "error": str(e)}), 500
+
+    # 设备端约定：扁平结构 {"code":600,"url":"..."}（固件解析简单，256 字节缓冲友好）
+    payload = {"code": 600, "url": url}
+    results = []
+    for did in device_ids:
+        device = db.get_device_detail(int(did))
+        if not device:
+            results.append({"id": did, "ok": False, "error": "设备不存在"})
+            continue
+        # 小车订阅 user/joycon；遥控器订阅 user/get
+        topic = "joycon" if device["type"] == 2 else "get"
+        body = get_mqtt().pub_to_device(
+            iot_instance_id=settings.ALI_IOT_INSTANCE_ID,
+            product_key=device["product_key"],
+            device_name=device["device_name"],
+            topic_short=topic,
+            payload=payload,
+        )
+        ok = body.get("Success") is True
+        db.add_ota_task(fw["id"], device["id"], "" if ok else body.get("ErrorMessage", ""))
+        results.append({"id": did, "mac": device["device_name"], "ok": ok,
+                        "error": None if ok else body.get("ErrorMessage")})
+
+    sent = sum(1 for r in results if r["ok"])
+    audit("ota_send", target=fw["r2_key"],
+          detail=f"v{fw['version']} → {sent}/{len(results)} 台")
+    return flask.jsonify({"success": True, "sent": sent, "total": len(results), "results": results})
+
+
+@admin_bp.route("/api/ota/tasks")
+@login_required
+def api_ota_tasks():
+    return flask.jsonify({"success": True, "data": get_db().list_ota_tasks()})

@@ -48,5 +48,5 @@
   },
   "idf.flashType": "UART",
   "idf.currentSetup": "D:\\code\\ESP\\v544\\.espressif\\v5.4.4\\esp-idf",
-  "idf.port": "COM5"
+  "idf.port": "COM6"
 }

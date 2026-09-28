@@ -204,6 +204,7 @@
         <nav>
             <a href="{{ url_for('admin.dashboard') }}" class="{% if request.endpoint == 'admin.dashboard' %}active{% endif %}">设备总览</a>
             <a href="{{ url_for('admin.devices_page') }}" class="{% if request.endpoint == 'admin.devices_page' %}active{% endif %}">设备管理</a>
+            <a href="{{ url_for('admin.firmware_page') }}" class="{% if request.endpoint == 'admin.firmware_page' %}active{% endif %}">固件管理</a>
             <a href="{{ url_for('admin.logs_page') }}" class="{% if request.endpoint == 'admin.logs_page' %}active{% endif %}">操作日志</a>
         </nav>
         <div class="user-box">

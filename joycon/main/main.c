@@ -27,6 +27,7 @@
 #include "bsp_http.h"
 #include "bsp_display.h"
 #include "bsp_espnow.h"
+#include "bsp_ota.h"
 
 #define BEEP_GPIO GPIO_NUM_4
 
@@ -551,9 +552,23 @@ void mqtt_event_process(const char *data)
         {
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
-
-            /* 600(绑定同步): 车端或其他入口发起的绑定/解绑通知 */
+            /* 600(OTA): {"code":600,"url":"https://..."} 后台固件升级 */
             if (code == 600)
+            {
+                cJSON *url_json = cJSON_GetObjectItem(root, "url");
+                if (url_json != NULL && url_json->valuestring != NULL && url_json->valuestring[0] != '\0')
+                {
+                    ESP_LOGI(__func__, "OTA cmd, url: %s", url_json->valuestring);
+                    ota_start_async(url_json->valuestring);
+                }
+                else
+                {
+                    ESP_LOGE(__func__, "ota url invalid");
+                }
+            }
+
+            /* 800(绑定同步): 车端或其他入口发起的绑定/解绑通知（原 600，为 OTA 让位） */
+            if (code == 800)
             {
                 cJSON *data_json = cJSON_GetObjectItem(root, "data");
                 cJSON *bind_json = cJSON_GetObjectItem(data_json, "bind");

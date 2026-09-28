@@ -1,4 +1,5 @@
 import functools
+import os
 
 from app.database import DeviceDatabase
 from app.aliyun import AliMQTT
@@ -35,7 +36,15 @@ def require_api_key(view):
 class RemoteCarServer():
     def __init__(self, host='localhost', port=5001):
         logger.info("服务初始化: %s:%s", host, port)
-        self.database = DeviceDatabase(db_path=settings.DATABASE_PATH)
+        # 数据库后端可选：DB_BACKEND=d1（Cloudflare D1）/ sqlite（本地，默认）
+        backend = (os.environ.get("DB_BACKEND") or "sqlite").lower()
+        if backend == "d1":
+            from app.database_d1 import D1Database
+            self.database = D1Database()
+            logger.info("数据库后端: Cloudflare D1")
+        else:
+            self.database = DeviceDatabase(db_path=settings.DATABASE_PATH)
+            logger.info("数据库后端: SQLite (%s)", settings.DATABASE_PATH)
         self.aliyun = AliMQTT()
         self.app = flask.Flask(__name__)
         # 反向代理（nginx/Cloudflare）后正确还原客户端真实 Host/协议，
@@ -166,6 +175,46 @@ class RemoteCarServer():
                 "error": str(e)
             }), 400
 
+    def _push_bind_sync(self, device_mac: str, peer_mac: str, bind: bool) -> int:
+        """向两端设备 Pub code=800 绑定同步消息（与 admin._push_bind_sync 同协议）
+
+        {"code":800,"data":{"bind":true/false,"mac":"对端MAC","name":"对端名称"}}
+        推送失败不影响绑定结果（设备重启后会轻 get_binddev 拉取最新状态）。
+        """
+        if not device_mac or not peer_mac:
+            return 0
+        sent = 0
+        for mac in (device_mac, peer_mac):
+            dev = self.database.get_device_detail_by_mac(mac)
+            if not dev:
+                continue
+            peer = self.database.get_device_detail_by_mac(
+                peer_mac if mac == device_mac else device_mac)
+            payload = {
+                "code": 800,
+                "data": {
+                    "bind": bind,
+                    "mac": peer["device_name"] if peer else peer_mac,
+                    "name": (peer or {}).get("name", ""),
+                },
+            }
+            topic = "joycon" if dev["type"] == 2 else "get"
+            try:
+                body = self.aliyun.pub_to_device(
+                    iot_instance_id=settings.ALI_IOT_INSTANCE_ID,
+                    product_key=dev["product_key"],
+                    device_name=dev["device_name"],
+                    topic_short=topic,
+                    payload=payload,
+                )
+                if body.get("Success") is True:
+                    sent += 1
+                else:
+                    logger.warning("800 同步推送失败 %s: %s", mac, body.get("ErrorMessage"))
+            except Exception as e:
+                logger.error("800 同步推送异常 %s: %s", mac, e)
+        return sent
+
     def bind_device(self):
         try:
             data = flask.request.get_json()
@@ -180,6 +229,7 @@ class RemoteCarServer():
 
             response = self.database.bind_device(device_mac, bind_device)
             if response:
+                self._push_bind_sync(device_mac, bind_device, bind=True)
                 return flask.jsonify({
                     "success": True,
                     "car": bind_device
@@ -205,6 +255,8 @@ class RemoteCarServer():
 
             device_mac = data.get("mac")
             response = self.database.unbind_device(device_mac)
+            if response:
+                self._push_bind_sync(device_mac, response, bind=False)
             return flask.jsonify({
                 "success": True,
                 "car": response

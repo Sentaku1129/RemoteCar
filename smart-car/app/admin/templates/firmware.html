@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}固件管理 - 智能小车管理后台{% endblock %}
+{% block head %}
+<style>
+    .bottom-grid { display: grid; grid-template-columns: 1fr 380px; gap: 16px; align-items: start; }
+    @media (max-width: 1000px) { .bottom-grid { grid-template-columns: 1fr; } }
+
+    .panel { background: var(--card); border-radius: 12px; padding: 20px 22px; box-shadow: var(--shadow); }
+    .panel h3 { font-size: 15px; margin-bottom: 14px; }
+
+    .upload-form label { display: block; font-size: 13px; color: var(--text-2); margin: 12px 0 5px; }
+    .upload-form input[type=text], .upload-form select {
+        width: 100%; padding: 9px 12px;
+    }
+    .upload-form input[type=file] { width: 100%; font-size: 13px; }
+    .drop-zone {
+        border: 2px dashed var(--border); border-radius: 10px; padding: 26px 12px;
+        text-align: center; color: var(--text-3); font-size: 13px; cursor: pointer;
+        transition: border-color .15s, background .15s;
+    }
+    .drop-zone:hover, .drop-zone.drag { border-color: var(--primary); background: var(--primary-bg); }
+    .drop-zone.has-file { border-style: solid; border-color: var(--ok); color: var(--ok); }
+
+    .fw-type-tag { white-space: nowrap; }
+    .r-filename { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .task-list .log-item { font-size: 13px; }
+    .progress-mask { position: fixed; inset: 0; background: rgba(17,24,39,.5);
+        display: none; align-items: center; justify-content: center; z-index: 150; color: #fff; font-size: 14px; }
+    .progress-mask.show { display: flex; }
+
+    /* 备注列：查看按钮与文字同行对齐 */
+    td.remark-cell { max-width: 120px; }
+    .remark-btn {
+        display: inline-flex; align-items: center; gap: 4px;
+        border: none; background: none; padding: 0;
+        color: var(--primary); font-size: 13px; cursor: pointer;
+        max-width: 100%; vertical-align: middle;
+    }
+    .remark-btn:hover { text-decoration: underline; }
+    .remark-btn .txt {
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+
+    /* 备注浮窗 */
+    .popover-mask { display: none; position: fixed; inset: 0; z-index: 120; }
+    .popover-mask.show { display: block; }
+    .fw-popover {
+        position: absolute; background: var(--card); border: 1px solid var(--border);
+        border-radius: 10px; box-shadow: var(--shadow-lg); padding: 12px 14px;
+        max-width: 320px; min-width: 180px; font-size: 13px; color: var(--text);
+        line-height: 1.6; word-break: break-all; z-index: 130;
+    }
+</style>
+{% endblock %}
+{% block content %}
+    <div class="table-wrap">
+        <table class="grid" id="fw-table">
+            <thead>
+                <tr>
+                    <th style="width:44px">ID</th>
+                    <th style="width:80px">类型</th>
+                    <th style="width:100px">版本</th>
+                    <th class="r-filename">文件</th>
+                    <th style="width:90px">大小</th>
+                    <th style="width:130px">MD5</th>
+                    <th style="width:110px">备注</th>
+                    <th style="width:150px">上传时间</th>
+                    <th style="width:90px">操作</th>
+                </tr>
+            </thead>
+            <tbody id="fw-tbody"></tbody>
+        </table>
+    </div>
+    <div class="empty" id="fw-empty" style="display:none">暂无固件，先上传一个</div>
+
+    <div class="bottom-grid" style="margin-top:16px">
+        <div class="panel">
+            <h3>最近下发</h3>
+            <div id="task-list" class="task-list"></div>
+        </div>
+
+        <div class="panel upload-form">
+            <h3>上传固件</h3>
+            <div class="drop-zone" id="drop-zone" onclick="document.getElementById('fw-file').click()">
+                点击或拖入 .bin 固件文件
+            </div>
+            <input type="file" id="fw-file" accept=".bin" style="display:none">
+            <label>固件类型</label>
+            <select id="fw-type">
+                <option value="car">小车 (car)</option>
+                <option value="joycon">遥控器 (joycon)</option>
+            </select>
+            <label>版本号</label>
+            <input type="text" id="fw-version" placeholder="如 1.2.0" maxlength="50">
+            <label>备注（可选）</label>
+            <input type="text" id="fw-remark" placeholder="如：修复电机死区" maxlength="200">
+            <br><br>
+            <button class="btn btn-primary" style="width:100%" id="btn-upload" onclick="uploadFirmware()">上传到 R2</button>
+        </div>
+    </div>
+
+    <!-- 备注浮窗 -->
+    <div class="popover-mask" id="remark-mask" onclick="closeRemark()">
+        <div class="fw-popover" id="remark-popover"></div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+    <div class="progress-mask" id="progress-mask">上传中，请稍候...</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g,
+            c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function toast(msg, ok = true) {
+        const t = document.getElementById('toast');
+        t.textContent = msg;
+        t.className = 'toast show ' + (ok ? 'ok' : 'err');
+        setTimeout(() => t.className = 'toast', 3000);
+    }
+    function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+    function fmtSize(b) {
+        return b >= 1048576 ? (b/1048576).toFixed(2)+' MB' : (b/1024).toFixed(0)+' KB';
+    }
+
+    async function loadFirmwares() {
+        const res = await fetch('/admin/api/firmwares');
+        if (res.status === 401) { location.href = '/admin/login'; return; }
+        const json = await res.json();
+        const tbody = document.getElementById('fw-tbody');
+        const empty = document.getElementById('fw-empty');
+        const table = document.getElementById('fw-table');
+
+        if (!json.data.length) {
+            table.style.display = 'none'; empty.style.display = 'block';
+        } else {
+            table.style.display = ''; empty.style.display = 'none';
+            tbody.innerHTML = json.data.map(f => `
+                <tr>
+                    <td>${f.id}</td>
+                    <td><span class="tag ${f.fw_type === 'car' ? 'tag-car' : 'tag-remote'} fw-type-tag">${f.fw_type === 'car' ? '小车' : '遥控'}</span></td>
+                    <td>v${esc(f.version)}</td>
+                    <td class="r-filename mono" title="${esc(f.filename)}">${esc(f.filename)}</td>
+                    <td>${fmtSize(f.size)}</td>
+                    <td class="mono" style="font-size:12px" title="${esc(f.md5)}">${esc((f.md5||'').slice(0,8))}…</td>
+                    <td class="remark-cell">${f.remark
+                        ? `<button class="remark-btn" data-remark="${esc(f.remark)}" onclick="showRemark(event, this)"><span class="txt">${esc(f.remark)}</span>📋</button>`
+                        : '<span style="color:var(--text-3)">—</span>'}</td>
+                    <td>${esc((f.created_at||'').slice(5,16))}</td>
+                    <td style="white-space:nowrap">
+                        <button class="btn btn-danger" onclick="deleteFw(${f.id}, '${esc(f.version)}')">删除</button>
+                    </td>
+                </tr>`).join('');
+        }
+    }
+
+    // ===== 备注浮窗 =====
+    function showRemark(ev, btn) {
+        ev.stopPropagation();
+        const mask = document.getElementById('remark-mask');
+        const pop = document.getElementById('remark-popover');
+        pop.textContent = btn.dataset.remark;
+        mask.classList.add('show');
+        pop.style.visibility = 'hidden';
+        // 定位：优先在按钮下方，越界则翻到上方/左移
+        let top = btn.getBoundingClientRect().bottom + 6;
+        if (top + pop.offsetHeight > window.innerHeight - 8)
+            top = Math.max(btn.getBoundingClientRect().top - pop.offsetHeight - 6, 8);
+        const left = Math.min(Math.max(btn.getBoundingClientRect().left, 8),
+            window.innerWidth - pop.offsetWidth - 8);
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+        pop.style.visibility = '';
+    }
+    function closeRemark() { document.getElementById('remark-mask').classList.remove('show'); }
+
+    async function loadTasks() {
+        const res = await fetch('/admin/api/ota/tasks');
+        const json = await res.json();
+        const box = document.getElementById('task-list');
+        if (!json.data.length) {
+            box.innerHTML = '<div style="color:var(--text-3);font-size:13px;text-align:center;padding:16px 0">暂无下发记录</div>';
+            return;
+        }
+        box.innerHTML = json.data.map(t => `
+            <div class="log-item">
+                <span class="what">${esc(t.device_name || t.device_mac || '?')} → ${esc(t.fw_type || '')} v${esc(t.fw_version || '?')}</span>
+                <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
+            </div>`).join('');
+    }
+
+    // ===== 上传 =====
+    const dz = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('fw-file');
+    ['dragover', 'dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => {
+        e.preventDefault();
+        dz.classList.toggle('drag', ev === 'dragover');
+        if (ev === 'drop' && e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+    }));
+    fileInput.onchange = () => setFile(fileInput.files[0]);
+    function setFile(f) {
+        if (!f) return;
+        if (!f.name.endsWith('.bin')) { toast('仅支持 .bin 文件', false); return; }
+        fileInput.files = new DataTransfer ? fileInput.files : fileInput.files;
+        const dt = new DataTransfer(); dt.items.add(f); fileInput.files = dt.files;
+        dz.classList.add('has-file');
+        dz.textContent = `${f.name} (${fmtSize(f.size)})`;
+    }
+
+    async function uploadFirmware() {
+        const file = fileInput.files[0];
+        const version = document.getElementById('fw-version').value.trim();
+        const fw_type = document.getElementById('fw-type').value;
+        const remark = document.getElementById('fw-remark').value.trim();
+        if (!file) { toast('请先选择固件文件', false); return; }
+        if (!version) { toast('请填写版本号', false); return; }
+
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('version', version);
+        fd.append('type', fw_type);
+        fd.append('remark', remark);
+
+        document.getElementById('progress-mask').classList.add('show');
+        try {
+            const res = await fetch('/admin/api/firmwares/upload', {method: 'POST', body: fd});
+            const json = await res.json();
+            if (json.success) {
+                toast(`上传成功 (${fmtSize(json.size)})`);
+                dz.classList.remove('has-file');
+                dz.textContent = '点击或拖入 .bin 固件文件';
+                document.getElementById('fw-version').value = '';
+                document.getElementById('fw-remark').value = '';
+                loadFirmwares();
+            } else {
+                toast(json.error || '上传失败', false);
+            }
+        } catch (e) {
+            toast('上传异常: ' + e.message, false);
+        } finally {
+            document.getElementById('progress-mask').classList.remove('show');
+        }
+    }
+
+    async function deleteFw(id, ver) {
+        if (!confirm(`确定删除固件 v${ver}？R2 对象将同时删除`)) return;
+        const res = await fetch(`/admin/api/firmwares/${id}`, {method: 'DELETE'});
+        const json = await res.json();
+        if (json.success) { toast('已删除'); loadFirmwares(); }
+        else toast(json.error || '删除失败', false);
+    }
+
+    loadFirmwares();
+    loadTasks();
+</script>
+{% endblock %}

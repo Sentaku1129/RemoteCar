@@ -102,6 +102,34 @@ class DeviceDatabase:
             except sqlite3.OperationalError:
                 pass  # 列已存在
 
+        # 固件表（OTA）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS firmwares (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fw_type VARCHAR(20) NOT NULL,
+                version VARCHAR(50) NOT NULL,
+                filename VARCHAR(200) NOT NULL,
+                r2_key VARCHAR(300) NOT NULL,
+                size INTEGER DEFAULT 0,
+                md5 VARCHAR(32) DEFAULT '',
+                remark VARCHAR(200) DEFAULT '',
+                created_at TIMESTAMP DEFAULT NULL,
+                UNIQUE(r2_key)
+            )
+        ''')
+
+        # OTA 下发记录表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS ota_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                firmware_id INTEGER NOT NULL,
+                device_id INTEGER NOT NULL,
+                status VARCHAR(20) DEFAULT 'sent',
+                detail TEXT,
+                created_at TIMESTAMP DEFAULT NULL
+            )
+        ''')
+
         # 管理操作审计日志表
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS admin_logs (
@@ -394,6 +422,22 @@ class DeviceDatabase:
             logger.error("get_device_detail 查询错误: %s", e)
             return None
 
+    def get_device_detail_by_mac(self, device_name: str) -> Optional[Dict[str, Any]]:
+        """按 MAC 查询设备详情（绑定同步推送用）"""
+        try:
+            with self.connection() as cursor:
+                cursor.execute('''
+                    SELECT d.*, r.name AS remote_name, r.type AS remote_type
+                    FROM devices d
+                    LEFT JOIN devices r ON d.remote = r.device_name
+                    WHERE d.device_name = ?
+                ''', (device_name,))
+                row = cursor.fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            logger.error("get_device_detail_by_mac 查询错误: %s", e)
+            return None
+
     def admin_rename_device(self, device_id: int, new_name: str) -> bool:
         """管理员修改设备显示名称"""
         try:
@@ -517,6 +561,65 @@ class DeviceDatabase:
             logger.error("batch_unbind_devices 异常（事务回滚）: %s", e)
             raise
         return {"unbound": unbound, "failed": failed}
+
+    # ==================== OTA 固件管理 ====================
+
+    def add_firmware(self, fw_type: str, version: str, filename: str,
+                     r2_key: str, size: int, md5: str, remark: str = "") -> int:
+        """记录固件元数据，返回插入 ID"""
+        with self.connection() as cursor:
+            cursor.execute('''
+                INSERT INTO firmwares (fw_type, version, filename, r2_key, size, md5, remark, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (fw_type, version, filename, r2_key, size, md5, remark, now_cst()))
+            return cursor.lastrowid
+
+    def list_firmwares(self, fw_type: str = None) -> List[Dict[str, Any]]:
+        """固件列表（新在前），可按 car/joycon 筛选"""
+        with self.connection() as cursor:
+            if fw_type in ("car", "joycon"):
+                cursor.execute("SELECT * FROM firmwares WHERE fw_type = ? ORDER BY id DESC", (fw_type,))
+            else:
+                cursor.execute("SELECT * FROM firmwares ORDER BY id DESC")
+            return [dict(r) for r in cursor.fetchall()]
+
+    def get_firmware(self, firmware_id: int) -> Optional[Dict[str, Any]]:
+        with self.connection() as cursor:
+            cursor.execute("SELECT * FROM firmwares WHERE id = ?", (firmware_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def delete_firmware(self, firmware_id: int) -> Optional[str]:
+        """删除固件记录，返回 r2_key（供调用方删 R2 对象）"""
+        with self.connection() as cursor:
+            cursor.execute("SELECT r2_key FROM firmwares WHERE id = ?", (firmware_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            cursor.execute("DELETE FROM firmwares WHERE id = ?", (firmware_id,))
+            return row["r2_key"]
+
+    def add_ota_task(self, firmware_id: int, device_id: int, detail: str = "") -> int:
+        with self.connection() as cursor:
+            cursor.execute('''
+                INSERT INTO ota_tasks (firmware_id, device_id, status, detail, created_at)
+                VALUES (?, ?, 'sent', ?, ?)
+            ''', (firmware_id, device_id, detail, now_cst()))
+            return cursor.lastrowid
+
+    def list_ota_tasks(self, limit: int = 30) -> List[Dict[str, Any]]:
+        """最近的 OTA 下发记录（联固件/设备名）"""
+        with self.connection() as cursor:
+            cursor.execute('''
+                SELECT t.id, t.status, t.detail, t.created_at,
+                       f.version AS fw_version, f.fw_type,
+                       d.device_name AS device_mac, d.name AS device_name
+                FROM ota_tasks t
+                LEFT JOIN firmwares f ON t.firmware_id = f.id
+                LEFT JOIN devices d ON t.device_id = d.id
+                ORDER BY t.id DESC LIMIT ?
+            ''', (limit,))
+            return [dict(r) for r in cursor.fetchall()]
 
     def get_statistics(self) -> Dict[str, Any]:
         """设备统计（总数/遥控器/小车/已绑定/在线）"""

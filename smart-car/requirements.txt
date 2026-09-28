@@ -7,3 +7,5 @@ alibabacloud-tea-openapi==0.4.5
 alibabacloud-tea-util==0.3.15
 # AMQP STOMP client for device online/offline subscription
 stomp.py==8.1.0
+# Cloudflare R2 (S3-compatible) client for OTA firmware storage
+boto3==1.43.99

@@ -672,12 +672,13 @@ static void link_send_json(char *data)
     }
 }
 
-/* 发送 code 600 绑定同步通知 (bind=true 绑定 / false 解绑)
- * remote 填本机 MAC, 车端据此更新 g_bind_remote_dev */
+/* 发送 code 800 绑定同步通知 (bind=true 绑定 / false 解绑)
+ * remote 填本机 MAC, 车端据此更新 g_bind_remote_dev
+ * 注: 600 已让位给 OTA 指令, 绑定同步统一用 800 */
 static void send_bind_sync(bool bind)
 {
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddNumberToObject(root, "code", 600);
+    cJSON_AddNumberToObject(root, "code", 800);
     cJSON *data = cJSON_CreateObject();
     cJSON_AddBoolToObject(data, "bind", bind);
     cJSON_AddStringToObject(data, "mac", g_dev_config.dev_mac);
@@ -868,15 +869,23 @@ esp_err_t check_devices(void *arg)
     if (g_wifi_connected)
     {
         char *url = HTTPS_HOST "/check_devices";
-        char *resp = user_malloc(256, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        memset(resp, 0x00, 256);
+        /* 设备列表 JSON 较长(每台车约 60B, 最多 10 台 + 包头), 256B 必然溢出 */
+        const uint32_t resp_len = 1024;
+        char *resp = user_malloc(resp_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        memset(resp, 0x00, resp_len);
         xTaskCreatePinnedToCore(idle_disp_task, "idle_disp_task", 1024 * 2, "CHECK DEVICES", 2, &idle_disp_task_handle, 1);
-        esp_err_t ret = http_post(url, NULL, resp, 255);
+        esp_err_t ret = http_post(url, NULL, resp, resp_len - 1);
         if (ret == ESP_OK)
         {
             ESP_LOGI(__func__, "check devices resp: %s", resp);
             cJSON *root = cJSON_Parse(resp);
             user_free(__func__, resp);
+            if (root == NULL)
+            {
+                ESP_LOGE(__func__, "check devices resp parse fail");
+                vTaskDelete(idle_disp_task_handle);
+                return ESP_FAIL;
+            }
             if (cJSON_GetObjectItem(root, "success") && cJSON_IsTrue(cJSON_GetObjectItem(root, "success")))
             {
                 for (int i = 0; i < cJSON_GetObjectItem(root, "device_len")->valueint && i < 10; i++)

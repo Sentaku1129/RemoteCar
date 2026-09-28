@@ -50,6 +50,7 @@ class DeviceStatusSubscriber:
 
     RECONNECT_MIN = 2      # 初始重连等待（秒）
     RECONNECT_MAX = 60     # 重连等待上限（秒）
+    STALE_DISCONNECT = 90  # 连接断开超过该秒数且未自行恢复则重启订阅器
 
     def __init__(self, db, client_id: str = None):
         self.db = db
@@ -62,6 +63,9 @@ class DeviceStatusSubscriber:
         # 乱序过滤：每设备最近一次状态消息的事件时间（如 417 踢下线晚于新上线到达）
         self._last_event_time = {}
         self._time_lock = threading.Lock()
+        # 连接健康监测（守护线程用）
+        self._connected_at = None   # 最近一次 on_connected 时间
+        self._disconnected_at = None  # 最近一次检测到断开的时间
 
     # ---------------- 对外接口 ----------------
 
@@ -70,17 +74,73 @@ class DeviceStatusSubscriber:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._connected_at = None
+        self._disconnected_at = None
+        self._started_at = time.time()
         self._thread = threading.Thread(target=self._run, name="amqp-subscriber", daemon=True)
         self._thread.start()
+        self._start_supervisor()
         logger.info("设备状态订阅线程已启动（STOMP %s:%s）",
                     settings.amqp_endpoint.split(":")[0], STOMP_PORT)
 
     def stop(self):
         """停止订阅线程"""
         self._stop_event.set()
+        self._stop_supervisor()
         if self._thread:
             self._thread.join(timeout=5)
         logger.info("设备状态订阅线程已停止")
+
+    # ---------------- 守护监控 ----------------
+
+    def _start_supervisor(self):
+        """启动守护线程：订阅线程死亡或连接断开过久时重建订阅器"""
+        if getattr(self, "_supervisor_thread", None) and self._supervisor_thread.is_alive():
+            return
+        self._supervisor_stop = threading.Event()
+        self._supervisor_thread = threading.Thread(
+            target=self._supervise, name="amqp-supervisor", daemon=True)
+        self._supervisor_thread.start()
+
+    def _stop_supervisor(self):
+        if getattr(self, "_supervisor_stop", None):
+            self._supervisor_stop.set()
+        if getattr(self, "_supervisor_thread", None):
+            self._supervisor_thread.join(timeout=3)
+
+    def _supervise(self):
+        """每 30s 巡检：线程死了或断开超时则重建（防 STOMP 阻塞调用卡死线程）"""
+        while not self._supervisor_stop.wait(30):
+            try:
+                if self._stop_event.is_set():
+                    return  # 主动停止不干预
+                thread_alive = self._thread and self._thread.is_alive()
+                # 断开计时：从未连上或断开超过阈值
+                disconnected_for = None
+                if self._disconnected_at:
+                    disconnected_for = time.time() - self._disconnected_at
+                elif self._connected_at is None:
+                    disconnected_for = time.time() - getattr(self, "_started_at", time.time())
+
+                need_restart = (not thread_alive) or (
+                    disconnected_for is not None and disconnected_for > self.STALE_DISCONNECT)
+                if need_restart:
+                    logger.warning(
+                        "AMQP 守护: 订阅线程%s，断开 %.0f 秒 → 重建订阅器",
+                        "存活" if thread_alive else "已死亡",
+                        disconnected_for or 0)
+                    self._stop_event.set()  # 让旧线程退出（若卡在阻塞调用则任其僵死）
+                    if self._thread:
+                        self._thread.join(timeout=3)
+                    self._stop_event.clear()
+                    self._connected_at = None
+                    self._disconnected_at = None
+                    self._started_at = time.time()
+                    self._thread = threading.Thread(
+                        target=self._run, name="amqp-subscriber", daemon=True)
+                    self._thread.start()
+            except Exception as e:
+                logger.error("AMQP 守护巡检异常: %s", e)
 
     # ---------------- 内部实现 ----------------
 
@@ -193,6 +253,8 @@ class DeviceStatusSubscriber:
         class _Listener(stomp.ConnectionListener):
             def on_connected(self, frame):
                 logger.info("STOMP 已连接，开始订阅设备状态消息")
+                subscriber._connected_at = time.time()
+                subscriber._disconnected_at = None
                 # 重连成功后退避复位
                 subscriber._reset_backoff()
 
@@ -202,6 +264,7 @@ class DeviceStatusSubscriber:
 
             def on_disconnected(self):
                 logger.warning("STOMP 连接断开")
+                subscriber._disconnected_at = time.time()
 
             def on_message(self, frame):
                 try:
