@@ -7,6 +7,20 @@
 extern "C" {
 #endif
 
+/* ==================== 驱动芯片选择 ====================
+ * 默认: L298N (2 GPIO 方向 + 1 PWM 调速)
+ * 定义 MOTOR_DRIVER_BTN7960 后: BTN7960B/BTS7960 H 桥 (RPWM/LPWM 双 PWM 控方向+速度)
+ * 在 CMakeLists.txt 的组件编译定义或本文件顶部开启: */
+#define MOTOR_DRIVER_BTN7960
+
+#ifdef MOTOR_DRIVER_BTN7960
+/* BTN7960B H 桥: 每电机 2 路 PWM, R_EN/L_EN 硬件直接拉高(接 3.3V) */
+#define BTN_RPWM_LEFT_GPIO     25      /* 左电机 RPWM (LEDC CH0) */
+#define BTN_LPWM_LEFT_GPIO     26      /* 左电机 LPWM (LEDC CH1) */
+#define BTN_RPWM_RIGHT_GPIO    32      /* 右电机 RPWM (LEDC CH3) */
+#define BTN_LPWM_RIGHT_GPIO    33      /* 右电机 LPWM (LEDC CH4) */
+/* 原接线中的 27(ENA)/14(ENB) 释放不用; CH2 保留给舵机(TIMRE_1) */
+#else
 /* L298N 引脚定义(均外接 10k 下拉电阻, 上电默认可靠为低电平) */
 #define L298N_IN1_GPIO      25      /* 左电机方向 1 */
 #define L298N_IN2_GPIO      26      /* 左电机方向 2 */
@@ -14,8 +28,9 @@ extern "C" {
 #define L298N_IN3_GPIO      32      /* 右电机方向 1 */
 #define L298N_IN4_GPIO      33      /* 右电机方向 2 */
 #define L298N_ENB_GPIO      14      /* 右电机使能/调速 PWM */
+#endif
 
-/* PWM 配置: 5kHz / 8bit, 占空比 0~255 */
+/* PWM 配置: 5kHz / 8bit, 占空比 0~255 (BTN7960B 支持 1~25kHz, 无需调整) */
 #define MOTOR_PWM_FREQ_HZ       5000
 #define MOTOR_PWM_RES_8BIT      8
 #define MOTOR_PWM_DUTY_MAX      255

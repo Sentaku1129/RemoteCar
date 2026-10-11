@@ -26,12 +26,8 @@
 #include "bsp_motor.h"
 #include "bsp_servo.h"
 #include "bsp_light.h"
-#include "bsp_ota.h"
 #include "bsp_espnow.h"
 #include "sign_api.h"
-
-/* 前向声明: mqtt_joycon_process(600 分支)与 app_main 在定义之前引用 */
-void mqtt_event_process(const char *data);
 
 bool g_wifi_connected = false;
 int g_wifi_con_status = 0;
@@ -667,7 +663,7 @@ static void mqtt_joycon_process(cJSON *root, int code)
     }
     break;
 
-    case 800: /* 绑定同步（原 600，为 OTA 让位）: {"code":800,"data":{"bind":true/false,"mac":"","name":""}}
+    case 600: /* 绑定同步: {"code":600,"data":{"bind":true/false,"mac":"","name":""}}
                * 遥控器绑定/解绑操作后经当前链路(ESP-NOW/MQTT)下发,
                * 车端据此实时更新本地绑定状态, 免重启生效 */
     {
@@ -745,25 +741,10 @@ void mqtt_event_process(const char *data)
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
 
-            /* 101(电机)/201(灯光)/800(绑定同步) 为本地手柄/管理指令 */
-            if (code == 101 || code == 201 || code == 800)
+            /* 101(电机)/201(灯光)/600(绑定同步) 为本地手柄控制指令 */
+            if (code == 101 || code == 201 || code == 600)
             {
                 mqtt_joycon_process(root, code);
-            }
-
-            /* 600(OTA): {"code":600,"url":"https://..."} 后台固件升级 */
-            if (code == 600)
-            {
-                cJSON *url_json = cJSON_GetObjectItem(root, "url");
-                if (url_json != NULL && url_json->valuestring != NULL && url_json->valuestring[0] != '\0')
-                {
-                    ESP_LOGI(__func__, "OTA cmd, url: %s", url_json->valuestring);
-                    ota_start_async(url_json->valuestring);
-                }
-                else
-                {
-                    ESP_LOGE(__func__, "ota url invalid");
-                }
             }
 
             switch (code)
