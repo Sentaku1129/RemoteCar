@@ -27,6 +27,7 @@
 #include "bsp_servo.h"
 #include "bsp_light.h"
 #include "bsp_espnow.h"
+#include "bsp_stun.h"
 #include "sign_api.h"
 
 bool g_wifi_connected = false;
@@ -726,6 +727,31 @@ static void mqtt_joycon_process(cJSON *root, int code)
     }
 }
 
+/* 700 异步处理: STUN 查询/回发/打洞均由 stun 管理任务执行, 不阻塞 MQTT 事件循环 */
+static uint32_t s_stun_peer_ip = 0;    /* 网络字节序, 700 到达时暂存 */
+static uint16_t s_stun_peer_port = 0;
+
+/* 管理任务回调: 查询成功后回发 700 带自己的映射
+ * remote 字段必填: 云端按该字段寻址转发到绑定对端(遥控器), 缺失则无法送达 */
+static void stun_report_mapping_car(void)
+{
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddNumberToObject(resp, "code", 700);
+    cJSON *resp_data = cJSON_CreateObject();
+    cJSON_AddNumberToObject(resp_data, "ip", ntohl(g_stun_map.ip));
+    cJSON_AddNumberToObject(resp_data, "port", ntohs(g_stun_map.port));
+    cJSON_AddItemToObject(resp, "data", resp_data);
+    cJSON_AddStringToObject(resp, "remote", g_bind_remote_dev.remote);
+    char *publish = cJSON_PrintUnformatted(resp);
+    cJSON_Delete(resp);
+
+    char joycon_topic[64] = {0};
+    snprintf(joycon_topic, sizeof(joycon_topic), "/%s/%s/user/joycon", g_dev_mqtt.ProductKey, g_dev_mqtt.DeviceName);
+    esp_mqtt_client_publish(g_mqtt_client, joycon_topic, publish, 0, 1, 0);
+    free(publish);
+    ESP_LOGI(__func__, "stun mapping reported (700)");
+}
+
 void mqtt_event_process(const char *data)
 {
     cJSON *root = cJSON_Parse(data);
@@ -740,6 +766,38 @@ void mqtt_event_process(const char *data)
         {
             int code = tmp_json->valueint;
             ESP_LOGI(__func__, "mqtt code: %d", code);
+
+            /* 700(STUN P2P 地址交换, 双向统一): 对端发来它的公网映射
+             * 情形 1: P2P 未启动 → 首次交换, 异步 查询→回发700→打洞
+             * 情形 2: 已运行且对端地址变化 (对端 NAT 重映射后重发的 700)
+             *         → update_peer 重打洞; 地址未变则忽略 */
+            if (code == 700)
+            {
+                cJSON *data_json = cJSON_GetObjectItem(root, "data");
+                cJSON *ip_json = cJSON_GetObjectItem(data_json, "ip");
+                cJSON *port_json = cJSON_GetObjectItem(data_json, "port");
+
+                if (ip_json != NULL && port_json != NULL)
+                {
+                    uint32_t peer_ip = htonl((uint32_t)ip_json->valuedouble);
+                    uint16_t peer_port = htons((uint16_t)port_json->valueint);
+
+                    if (g_stun_p2p_state == STUN_P2P_IDLE)
+                    {
+                        s_stun_peer_ip = peer_ip;
+                        s_stun_peer_port = peer_port;
+                        stun_post_cmd(STUN_CMD_EXCHANGE_PUNCH, s_stun_peer_ip, s_stun_peer_port, stun_report_mapping_car, mqtt_event_process);
+                    }
+                    else
+                    {
+                        stun_p2p_update_peer(peer_ip, peer_port);
+                    }
+                }
+                else
+                {
+                    ESP_LOGE(__func__, "stun 700 handle fail");
+                }
+            }
 
             /* 101(电机)/201(灯光)/600(绑定同步) 为本地手柄控制指令 */
             if (code == 101 || code == 201 || code == 600)

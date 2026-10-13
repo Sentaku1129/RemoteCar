@@ -6,6 +6,7 @@ set (srcs
     "bsp_dns.c"
     "bsp_http.c"
     "bsp_espnow.c"
+    "bsp_stun.c"
     "bsp_ota.c"
 )
 

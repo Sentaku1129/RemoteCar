@@ -14,6 +14,7 @@
 #include "bsp_key_fsm.h"
 #include "bsp_joystick.h"
 #include "bsp_espnow.h"
+#include "bsp_stun.h"
 
 #include "lcd_font.h"
 
@@ -651,13 +652,18 @@ void draw_joystick_visual(uint8_t cx, uint8_t cy, uint8_t r, joystick_normalized
     lcd_fill_circle(cx + dx, cy - dy, 3, 1);
 }
 
-/* 通过当前生效链路 (ESP-NOW 优先, 云端兑底) 发送一条 JSON 消息
- * data 所有权转移: 两条路径发送失败时均由接收方负责释放 */
+/* 通过当前生效链路发送一条 JSON 消息, 优先级: ESP-NOW > STUN P2P > MQTT 云端
+ * MQTT 为最终兑底手段 (所有设备共享 5 条/秒总限制, 仅在低优先级链路均不可用时使用)
+ * data 所有权转移: 各路径发送失败时均由接收方负责释放 */
 static void link_send_json(char *data)
 {
     if (g_espnow_link_ok)
     {
         espnow_send_json(data, true);
+    }
+    else if (g_stun_p2p_state == STUN_P2P_CONNECTED)
+    {
+        stun_p2p_send_json(data, true);
     }
     else
     {
@@ -669,6 +675,56 @@ static void link_send_json(char *data)
         {
             user_free(__func__, data);
         }
+    }
+}
+
+/* STUN P2P 地址交换 (MQTT 辅助):
+ *   700: 遥控器→车, 上报自己的公网映射 (车应答 701 回带它的映射)
+ *   701: 车→遥控器, 收到即启动打洞 */
+static void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host);
+
+static void stun_report_mapping(void)
+{
+    if (!g_stun_map.valid)
+    {
+        return;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "code", 700);
+    cJSON *data = cJSON_CreateObject();
+    cJSON_AddNumberToObject(data, "ip", ntohl(g_stun_map.ip));    /* 主机序, 可读 */
+    cJSON_AddNumberToObject(data, "port", ntohs(g_stun_map.port));
+    cJSON_AddItemToObject(root, "data", data);
+    cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
+
+    mqtt_message_t msg = {
+        .data = cJSON_PrintUnformatted(root),
+        .dynamic = true,
+    };
+    cJSON_Delete(root);
+    if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
+    {
+        user_free(__func__, msg.data);
+    }
+    ESP_LOGI(__func__, "stun mapping reported (700)");
+}
+
+static void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host)
+{
+    uint32_t peer_ip = htonl(peer_ip_host);
+    uint16_t peer_port = htons(peer_port_host);
+
+    if (g_stun_p2p_state == STUN_P2P_IDLE)
+    {
+        /* 情形 1: P2P 未启动 → 首次交换, 投递异步打洞命令 */
+        stun_post_cmd(STUN_CMD_PUNCH, peer_ip, peer_port, NULL, NULL);
+    }
+    else
+    {
+        /* 情形 2: 对端 NAT 重映射 (2s 静默后它重发了 700)
+         * 地址变化 → 更新 peer 重打洞; 未变 → 内部忽略 */
+        stun_p2p_update_peer(peer_ip, peer_port);
     }
 }
 
@@ -1268,22 +1324,8 @@ void display_task(void *arg)
                             cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                             char *publish = cJSON_PrintUnformatted(root);
 
-                            /* 本地链路走 ESP-NOW, 否则走 MQTT 云端 */
-                            if (g_espnow_link_ok)
-                            {
-                                espnow_send_json(publish, true);
-                            }
-                            else
-                            {
-                                mqtt_message_t msg = {
-                                    .data = publish,
-                                    .dynamic = true,
-                                };
-                                if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
-                                {
-                                    user_free(__func__, publish);
-                                }
-                            }
+                            /* 优先级分流: ESP-NOW > STUN P2P > MQTT */
+                            link_send_json(publish);
                             cJSON_Delete(root);
                         }
                     }
@@ -1324,23 +1366,8 @@ void display_task(void *arg)
                         cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
                         char *publish = cJSON_PrintUnformatted(root);
 
-                        /* 本地链路走 ESP-NOW (低延迟), 否则走 MQTT 云端 */
-                        if (g_espnow_link_ok)
-                        {
-                            espnow_send_json(publish, true);
-                        }
-                        else
-                        {
-                            mqtt_message_t msg = {
-                                .data = publish,
-                                .dynamic = true,
-                            };
-                            if (xQueueSend(publish_queue, &msg, pdMS_TO_TICKS(50)) != pdTRUE)
-                            {
-                                ESP_LOGI(__func__, "nor data");
-                                user_free(__func__, publish);
-                            }
-                        }
+                        /* 优先级分流: ESP-NOW > STUN P2P > MQTT (未连任意本地链路时走云端限流通道) */
+                        link_send_json(publish);
                         cJSON_Delete(root);
                     }
                 }

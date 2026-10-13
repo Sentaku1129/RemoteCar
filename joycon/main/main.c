@@ -28,6 +28,7 @@
 #include "bsp_display.h"
 #include "bsp_espnow.h"
 #include "bsp_ota.h"
+#include "bsp_stun.h"
 
 #define BEEP_GPIO GPIO_NUM_4
 
@@ -599,6 +600,25 @@ void mqtt_event_process(const char *data)
                 }
             }
 
+            /* 700(STUN P2P 地址交换, 双向统一): 对端经 MQTT 发来它的公网映射,
+             * 收到即启动打洞 (处理函数在 bsp_display.c) */
+            if (code == 700)
+            {
+                cJSON *data_json = cJSON_GetObjectItem(root, "data");
+                cJSON *ip_json = cJSON_GetObjectItem(data_json, "ip");
+                cJSON *port_json = cJSON_GetObjectItem(data_json, "port");
+
+                if (ip_json != NULL && port_json != NULL)
+                {
+                    extern void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host);
+                    stun_handle_peer_response((uint32_t)ip_json->valuedouble, (uint16_t)port_json->valueint);
+                }
+                else
+                {
+                    ESP_LOGE(__func__, "stun peer resp field invalid");
+                }
+            }
+
             switch (code)
             {
             case 200:
@@ -876,6 +896,8 @@ void reset_timer_callback(void *arg)
     esp_restart();
 }
 
+/* 注意: 云端 MQTT 为所有设备共享约 5 条/秒的总量限制, 该通道仅作最终兜底,
+ * 正常情况下控制流走 ESP-NOW / STUN P2P, 不会触碰此配额 */
 void mqtt_publish_task(void *arg)
 {
     while (1)
@@ -944,6 +966,15 @@ void app_main(void)
         if (g_bind_remote_dev.is_bind)
         {
             espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
+        }
+
+        /* STUN P2P 测试 (feature/stun-p2p): 异步查询本机公网映射并经 MQTT 上报(700),
+         * 对端回发 700 后双方各自开始 UDP 打洞; 打洞成功则控制流优先走 P2P。
+         * 全部在 stun 管理任务内串行执行, 不阻塞 app_main */
+        if (g_bind_remote_dev.is_bind)
+        {
+            extern void stun_report_mapping(void);
+            stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
         }
     }
     else
