@@ -30,6 +30,10 @@
 #include "bsp_ota.h"
 #include "bsp_stun.h"
 
+/* bsp_display.c 中的 STUN 辅助函数 (static, 需跨文件引用故显式声明) */
+extern void stun_report_mapping(void);
+extern void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host);
+
 #define BEEP_GPIO GPIO_NUM_4
 
 bool g_beep_status = true;
@@ -610,7 +614,6 @@ void mqtt_event_process(const char *data)
 
                 if (ip_json != NULL && port_json != NULL)
                 {
-                    extern void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host);
                     stun_handle_peer_response((uint32_t)ip_json->valuedouble, (uint16_t)port_json->valueint);
                 }
                 else
@@ -968,12 +971,12 @@ void app_main(void)
             espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
         }
 
-        /* STUN P2P 测试 (feature/stun-p2p): 异步查询本机公网映射并经 MQTT 上报(700),
-         * 对端回发 700 后双方各自开始 UDP 打洞; 打洞成功则控制流优先走 P2P。
-         * 全部在 stun 管理任务内串行执行, 不阻塞 app_main */
+        /* STUN P2P (feature/stun-p2p): 上电即查询公网映射并经 MQTT 发起交换(700),
+         * 对端回发 700 后双方各自 UDP 打洞; 打洞成功则控制流优先走 P2P。
+         * 断链后 initiator 每 5s 重发 700 重试交换, 全程异步不阻塞 app_main */
         if (g_bind_remote_dev.is_bind)
         {
-            extern void stun_report_mapping(void);
+            stun_set_role(true); /* initiator: 断链后主动重试交换 */
             stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
         }
     }

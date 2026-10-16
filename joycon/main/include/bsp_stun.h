@@ -12,12 +12,24 @@
 
 /* P2P 探测与保活 */
 #define STUN_P2P_PUNCH_INTERVAL_MS   500    /* 打洞探测周期 */
-#define STUN_P2P_KEEPALIVE_MS        2000   /* 打洞成功后保活周期 (NAT 映射 TTL 通常 30s~180s) */
-#define STUN_P2P_TIMEOUT_CNT         6      /* 连续 N 次无应答判定 P2P 链路失效 */
+#define STUN_P2P_KEEPALIVE_MS        500    /* 连接态保活/静默判定周期 */
+#define STUN_P2P_PUNCH_TIMEOUT_MS    15000  /* 打洞持续失败超过此时长 → 静默待命(车端等待遥控器重连) */
+#define STUN_MGR_CYCLE_MS            5000   /* 管理任务维护周期 (initiator 重试交换节奏) */
+#define STUN_MAP_REFRESH_CYCLES      5      /* 每 N 个维护周期刷新一次映射 (5×5s = 25s, 小于常见 NAT TTL 30s) */
 
 /* P2P 数据报文头: 区分探测包与业务包, 防止无关 UDP 流量误入 */
 #define STUN_P2P_MAGIC   0x54504250   /* "TPBP" (Two-way Punch Binary Protocol) */
 #define STUN_P2P_HDR_LEN 12
+#define STUN_P2P_MAC_LEN 6            /* 心跳/复查请求携带的本机 MAC 长度 */
+
+/* 报文类型 (头中 type 字段) */
+typedef enum
+{
+    STUN_P2P_TYPE_PROBE = 0,       /* 探测/心跳: 头 + 6B 本机 MAC */
+    STUN_P2P_TYPE_ACK = 1,         /* 探测应答: 仅头 (回带同 seq) */
+    STUN_P2P_TYPE_JSON = 2,        /* 业务: 头 + JSON 字符串 */
+    STUN_P2P_TYPE_REQ_RECHECK = 3, /* 要求对方 STUN 自查映射: 头 + 6B 本机 MAC */
+} stun_p2p_type_t;
 
 /* P2P 链路状态 */
 typedef enum
@@ -52,11 +64,29 @@ esp_err_t stun_get_mapping(void);
 /* 异步命令类型 */
 typedef enum
 {
+    STUN_CMD_INVALID = -1,       /* 内部: mgr 超时轮转标记, 不可投递 */
     STUN_CMD_QUERY_REPORT = 0,   /* 查询映射 → callback 上报 (遥控器开机) */
     STUN_CMD_EXCHANGE_PUNCH,    /* 查询映射 → callback 回发 700 → 打洞 (车端收 700) */
     STUN_CMD_PUNCH,             /* 直接打洞 (映射已就绪时; 未就绪则先查询) */
     STUN_CMD_RECHECK_REEXCHANGE, /* 2s 静默触发: 复查映射, 变化则 callback 重发 700 */
 } stun_cmd_t;
+
+/**
+ * @brief 设置本机角色 (影响断链后的维护策略)
+ * @param initiator true=遥控器(断链后周期重发 700 重试交换)
+ *                 false=车(断链后静默待命, 只维护映射等遥控器重连)
+ * @note  必须在首次 post_cmd 之前调用; 未调用时默认 false
+ */
+void stun_set_role(bool initiator);
+
+/**
+ * @brief 登记绑定对端的 MAC (心跳包身份校验用)
+ * @param mac_str 对端 STA MAC 十六进制字符串 "AABBCCDDEEFF"
+ *                (即 g_bind_remote_dev.remote)
+ * @note  未登记时不校验 MAC (直接放行); 登记后心跳/复查请求
+ *        携带的 MAC 不匹配则丢弃
+ */
+void stun_set_peer_mac(const char *mac_str);
 
 /**
  * @brief 投递一条异步命令到 STUN 管理任务 (非阻塞)

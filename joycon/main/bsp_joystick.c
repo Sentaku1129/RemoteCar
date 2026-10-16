@@ -173,11 +173,11 @@ esp_err_t battery_read()
 
     voltage *=2;
 
-    voltage = voltage < 3000 ? 3000 : voltage;
+    voltage = voltage < 3300 ? 3300 : voltage;
     voltage = voltage > 4200 ? 4200 : voltage;
 
     // 计算电池电量百分比
-    g_battery_level = (voltage - 3000) * 100 / 1200;
+    g_battery_level = (voltage - 3400) * 100 / 800; // 3400mV ~ 4200mV 映射到 0% ~ 100%
     // ESP_LOGI(__func__, "raw = %d, voltage = %dmv, battery level = %d%%", raw, voltage, g_battery_level);
 
     return ESP_OK;

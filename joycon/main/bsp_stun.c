@@ -1,21 +1,36 @@
 /**
  * bsp_stun.c - STUN 打洞实现 UDP P2P 直连
  *
- * 流程 (遥控器=主动方, 车=被动方):
- *   1. 双方各自 stun_get_mapping() 拿到自己的公网 ip:port
- *   2. 通过 MQTT (code 700/701) 交换公网地址
- *   3. 双方从"同一个本地端口"周期向对方公网地址发探测包 (打洞)
- *   4. NAT A/B 各自建立映射, 探测包互通后进入 CONNECTED
- *   5. 业务 JSON 直接走 UDP P2P, 与 MQTT/ESP-NOW 同格式
+ * 架构 (自上而下):
+ *   [对外接口]  stun_set_role / stun_post_cmd / stun_p2p_send_json ...
+ *               调用方只接触这几个函数, 全部非阻塞
+ *   [管理任务 stun_mgr_task]  命令队列串行分发 + 周期维护
+ *               所有阻塞操作 (DNS/STUN 查询) 收敛在此, 不阻塞调用方
+ *               维护: 周期刷新 NAT 映射 / initiator 断链重发 700
+ *   [收发任务 stun_rx_task / stun_tx_task]  P2P 报文层
+ *               rx: select 阻塞收包, 回 ACK, 业务回调 parser
+ *               tx: 探测(打洞) / 保活 / 业务队列串行 sendto
+ *   [STUN 协议层]  stun_query_on_socket / get_mapping / recheck
+ *               RFC 5389 Binding 交换, 查询与 P2P 共用同一 socket
+ *
+ * 建链流程 (code 700 双向交换):
+ *   1. 双方各自 STUN 查询拿到公网 ip:port (同 socket 后续复用)
+ *   2. 遥控器(initiator)开机发 700, 车(responder)回发 700, 交换地址
+ *   3. 双方周期互发探测包打洞, 首包互通即 CONNECTED, 业务 JSON 走 P2P
+ *
+ * 断链自愈:
+ *   心跳(STUN_P2P_KEEPALIVE_MS)内无对端报文 → 回落 MQTT 兑底;
+ *   车(responder) 打洞超时 → 静默待命, 只维护映射等遥控器重连;
+ *   遥控器(initiator) 未连接时每 STUN_MGR_CYCLE_MS 重发 700 重试交换
  *
  * 限制: 对称型 NAT (Symmetric NAT) 无法打洞, 双方至少一端为锥形 NAT
  */
 #include <string.h>
 #include <stdlib.h>
 #include "esp_log.h"
-#include "esp_timer.h"
+#include "esp_mac.h"
 #include "lwip/sockets.h"
-#include "lwip/dns.h"
+#include "lwip/netdb.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -24,10 +39,14 @@
 
 static const char *TAG = "STUN";
 
+/* ==================== 全局状态 ==================== */
+
 stun_p2p_state_t g_stun_p2p_state = STUN_P2P_IDLE;
 stun_map_t g_stun_map = {0};
 
-/* ---------------- STUN 报文常量 (RFC 5389) ---------------- */
+/* ==================== STUN 协议层: 查询与映射维护 ==================== */
+
+/* RFC 5389 报文常量 */
 #define STUN_MAGIC_COOKIE      0x2112A442
 #define STUN_HDR_LEN           20
 #define STUN_ATTR_MAPPED_ADDR  0x0001
@@ -61,11 +80,43 @@ static TaskHandle_t s_mgr_task_handle = NULL;
 /* 重交换时使用的上报回调 (首次 EXCHANGE/QUERY 时记录, RECHECK 复用) */
 static void (*s_report_cb)(void) = NULL;
 
+/* 角色标记: initiator(遥控器)断开时周期重发 700 重试交换;
+ * responder(车)断开时静默待命, 只维护映射等遥控器重连 */
+static bool s_initiator = false;
+/* 模块启动过至少一条命令 (mgr 维护周期的开启条件) */
+static bool s_ever_started = false;
+
+/* 本机 MAC (心跳携带) 与绑定对端 MAC (身份校验) */
+static uint8_t s_local_mac[STUN_P2P_MAC_LEN] = {0};
+static uint8_t s_peer_mac[STUN_P2P_MAC_LEN] = {0};
+static bool s_peer_mac_valid = false;
+
 typedef struct
 {
     char *data;
     bool dynamic;
 } stun_msg_t;
+
+/* MAC 字符串 "AABBCCDDEEFF" -> 6 字节; 非法格式返回 false */
+static bool mac_str_to_bytes(const char *str, uint8_t *out)
+{
+    if (str == NULL || strlen(str) != 12)
+    {
+        return false;
+    }
+    for (int i = 0; i < STUN_P2P_MAC_LEN; i++)
+    {
+        char byte[3] = {str[i * 2], str[i * 2 + 1], 0};
+        char *end = NULL;
+        long v = strtol(byte, &end, 16);
+        if (end == byte || *end != '\0' || v < 0 || v > 255)
+        {
+            return false;
+        }
+        out[i] = (uint8_t)v;
+    }
+    return true;
+}
 
 /* ---------------- 工具 ---------------- */
 static void p2p_build_hdr(uint8_t *buf, uint8_t type, uint32_t seq)
@@ -247,20 +298,21 @@ esp_err_t stun_get_mapping(void)
 }
 
 /* 复用 P2P 同一 socket 复查映射是否变化 (NAT 重映射检测)
- * 返回 true = 映射发生变化 (g_stun_map 已更新为最新值) */
-static bool stun_recheck_mapping(void)
+ * 返回 1 = 映射发生变化 (g_stun_map 已更新);
+ *         0 = 未变化; -1 = 查询失败 (网络异常) */
+static int stun_recheck_mapping(void)
 {
     if (s_udp_sock < 0)
     {
         /* socket 不存在(未初始化), 退化为完整查询 */
-        return stun_get_mapping() == ESP_OK;
+        return (stun_get_mapping() == ESP_OK) ? 1 : -1;
     }
 
     stun_map_t new_map = {0};
     if (stun_query_on_socket(s_udp_sock, &new_map) != ESP_OK)
     {
         ESP_LOGW(TAG, "recheck query fail");
-        return false;
+        return -1;
     }
 
     if (new_map.ip != g_stun_map.ip || new_map.port != g_stun_map.port)
@@ -269,15 +321,23 @@ static bool stun_recheck_mapping(void)
         a.s_addr = new_map.ip;
         ESP_LOGW(TAG, "nat mapping CHANGED -> %s:%u, need re-exchange", inet_ntoa(a), ntohs(new_map.port));
         g_stun_map = new_map;
-        return true;
+        return 1;
     }
-    return false;
+    return 0;
 }
+
+/* ==================== 内部任务层 ==================== */
 
 /* ---------------- P2P 接收任务: 阻塞收包 + 回 ACK + 业务解析 ----------------
  * 任何来自对端的合法报文(探测/ACK/业务)都会刷新 s_last_rx_tick,
- * 发送任务据此判断链路活性: 连接态下 2s 内无任何收包则判定链路失效,
- * 数据自动切回 MQTT (发送分流只认 STUN_P2P_CONNECTED) */
+ * 发送任务据此判断链路活性: 连接态下一个心跳周期内无任何收包则判定
+ * 链路失效, 数据自动切回 MQTT (发送分流只认 STUN_P2P_CONNECTED)
+ *
+ * 身份校验 (探测/复查请求携带 6B 发送方 MAC):
+ *   MAC 不匹配绑定对端 → 丢弃;
+ *   MAC 匹配但来源 ip:port 与登记不符 → 对端 NAT 重映射,
+ *     更新 peer 地址继续用新地址通信, 并回 REQ_RECHECK(3)
+ *     要求对方通过 STUN 服务器确认自身映射 */
 static void stun_p2p_rx_task(void *arg)
 {
     uint8_t rxbuf[512] = {0};
@@ -300,20 +360,57 @@ static void stun_p2p_rx_task(void *arg)
             continue;
         }
 
-        /* 来源校验: 只认对端公网地址 (未配置 peer 时接受任意源并锁定) */
-        if (s_peer_valid &&
-            (from.sin_addr.s_addr != s_peer_addr.sin_addr.s_addr || from.sin_port != s_peer_addr.sin_port))
+        /* ---- MAC 身份校验 (仅携带 MAC 的报文: 探测/复查请求) ---- */
+        if (type == STUN_P2P_TYPE_PROBE || type == STUN_P2P_TYPE_REQ_RECHECK)
         {
-            continue;
+            if (len < STUN_P2P_HDR_LEN + STUN_P2P_MAC_LEN)
+            {
+                continue; /* 长度不够, 非法包 */
+            }
+            if (s_peer_mac_valid &&
+                memcmp(rxbuf + STUN_P2P_HDR_LEN, s_peer_mac, STUN_P2P_MAC_LEN) != 0)
+            {
+                ESP_LOGW(TAG, "peer mac mismatch, drop");
+                continue; /* MAC 不是绑定设备, 丢弃 */
+            }
+        }
+
+        /* ---- 来源地址校验与 NAT 重映射自适应 ---- */
+        if (s_peer_valid)
+        {
+            bool addr_changed = (from.sin_addr.s_addr != s_peer_addr.sin_addr.s_addr ||
+                                 from.sin_port != s_peer_addr.sin_port);
+            if (addr_changed)
+            {
+                if (type == STUN_P2P_TYPE_ACK)
+                {
+                    continue; /* ACK 无 MAC 可验, 地址变了不可信, 丢弃 */
+                }
+
+                /* MAC 已验通过但地址变了 → 对端 NAT 重映射:
+                 * 信任并更新 peer 地址 (MAC 身份优先于地址),
+                 * 同时回 REQ_RECHECK 要求对方 STUN 自查确认 */
+                ESP_LOGW(TAG, "peer addr changed, update & request recheck");
+                s_peer_addr = from;
+                if (g_stun_p2p_state == STUN_P2P_CONNECTED)
+                {
+                    g_stun_p2p_state = STUN_P2P_PUNCHING; /* 重验证 */
+                }
+
+                uint8_t req[STUN_P2P_HDR_LEN + STUN_P2P_MAC_LEN] = {0};
+                p2p_build_hdr(req, STUN_P2P_TYPE_REQ_RECHECK, ++s_punch_seq);
+                memcpy(req + STUN_P2P_HDR_LEN, s_local_mac, STUN_P2P_MAC_LEN);
+                sendto(s_udp_sock, req, sizeof(req), 0, (struct sockaddr *)&from, sizeof(from));
+            }
         }
 
         s_last_rx_tick = xTaskGetTickCount();
 
-        if (type == 0)
+        if (type == STUN_P2P_TYPE_PROBE)
         {
-            /* 探测包: 立即应答; 首次收到对端包即代表双向可通 */
+            /* 探测/心跳包: 立即应答; 首次收到对端包即代表双向可通 */
             uint8_t ack[STUN_P2P_HDR_LEN] = {0};
-            p2p_build_hdr(ack, 1, seq);
+            p2p_build_hdr(ack, STUN_P2P_TYPE_ACK, seq);
             sendto(s_udp_sock, ack, sizeof(ack), 0, (struct sockaddr *)&from, sizeof(from));
 
             if (!s_p2p_stopped && g_stun_p2p_state != STUN_P2P_CONNECTED)
@@ -322,7 +419,7 @@ static void stun_p2p_rx_task(void *arg)
                 ESP_LOGI(TAG, "p2p CONNECTED (punch ok)");
             }
         }
-        else if (type == 1)
+        else if (type == STUN_P2P_TYPE_ACK)
         {
             /* ACK: 探测应答, 打洞成功的另一路径 */
             if (!s_p2p_stopped && g_stun_p2p_state != STUN_P2P_CONNECTED)
@@ -331,7 +428,22 @@ static void stun_p2p_rx_task(void *arg)
                 ESP_LOGI(TAG, "p2p CONNECTED (ack recv)");
             }
         }
-        else if (type == 2 && s_parser != NULL && !s_p2p_stopped)
+        else if (type == STUN_P2P_TYPE_REQ_RECHECK)
+        {
+            /* 对端要求自查映射: 投递 mgr 复查 (复用同 socket,
+             * 变化则重发 700 重新交换) */
+            ESP_LOGW(TAG, "peer requests mapping recheck");
+            stun_cmd_msg_t recheck = {
+                .cmd = STUN_CMD_RECHECK_REEXCHANGE,
+                .peer_ip = s_peer_addr.sin_addr.s_addr,
+                .peer_port = s_peer_addr.sin_port,
+            };
+            if (s_cmd_queue != NULL)
+            {
+                xQueueSend(s_cmd_queue, &recheck, 0);
+            }
+        }
+        else if (type == STUN_P2P_TYPE_JSON && s_parser != NULL && !s_p2p_stopped)
         {
             /* 业务 JSON */
             rxbuf[len] = 0;
@@ -343,22 +455,49 @@ static void stun_p2p_rx_task(void *arg)
 }
 
 /* ---------------- P2P 发送任务: 探测/保活 + 业务队列 ----------------
- * 打洞期: 500ms 探测包
- * 连接期: 每 2s 发保活探测 + 检查最近 2s 是否收到对端任意报文,
- *         未收到则判定链路失效回落打洞态 (数据自动切 MQTT 兑底) */
+ * 打洞期: STUN_P2P_PUNCH_INTERVAL_MS 探测包;
+ *         超过 STUN_P2P_PUNCH_TIMEOUT_MS 仍未通 → 静默待命
+ *         (responder 停探测等遥控器重连; initiator 由 mgr 周期重发 700)
+ * 连接期: 每个保活周期(STUN_P2P_KEEPALIVE_MS)发心跳探测 +
+ *         检查同期是否收到对端任意报文, 未收到则判定链路失效
+ *         回落打洞态 (数据自动切 MQTT 兑底) */
 static void stun_p2p_tx_task(void *arg)
 {
     TickType_t last_punch = 0;
+    TickType_t punch_start = 0;
 
     while (s_p2p_running)
     {
         TickType_t now = xTaskGetTickCount();
         bool connected = (g_stun_p2p_state == STUN_P2P_CONNECTED);
+        bool waiting = (g_stun_p2p_state == STUN_P2P_IDLE); /* 静默待命 */
         uint32_t interval = connected ? STUN_P2P_KEEPALIVE_MS : STUN_P2P_PUNCH_INTERVAL_MS;
 
-        if (!s_p2p_stopped && s_peer_valid && now - last_punch >= pdMS_TO_TICKS(interval))
+        /* 进入打洞态时记录起点 */
+        if (!connected && !waiting && punch_start == 0)
+        {
+            punch_start = now;
+        }
+        if (connected)
+        {
+            punch_start = 0;
+        }
+
+        if (!s_p2p_stopped && !waiting && s_peer_valid && now - last_punch >= pdMS_TO_TICKS(interval))
         {
             last_punch = now;
+
+            /* 打洞超时: 持续不通超过阔值 → 静默待命
+             * (responder 等遥控器重连; initiator 由 mgr 周期重发 700)
+             * rx_task 仍在监听, 随时可被 700/update_peer 唤醒 */
+            if (!connected && punch_start != 0 &&
+                now - punch_start > pdMS_TO_TICKS(STUN_P2P_PUNCH_TIMEOUT_MS))
+            {
+                ESP_LOGW(TAG, "punch timeout %dms, stand by and keep mapping", STUN_P2P_PUNCH_TIMEOUT_MS);
+                g_stun_p2p_state = STUN_P2P_IDLE;
+                punch_start = 0;
+                continue;
+            }
 
             /* 连接态链路检测: 距最近一次收包超过保活周期:
              * 1. 状态降 PUNCHING → 数据自动切回 MQTT 兑底
@@ -382,8 +521,11 @@ static void stun_p2p_tx_task(void *arg)
                 }
             }
 
-            uint8_t probe[STUN_P2P_HDR_LEN] = {0};
-            p2p_build_hdr(probe, 0, ++s_punch_seq);
+            /* 心跳/探测包: 头 + 本机 MAC (对方校验身份,
+             * MAC 匹配但地址变了会触发对方回 REQ_RECHECK) */
+            uint8_t probe[STUN_P2P_HDR_LEN + STUN_P2P_MAC_LEN] = {0};
+            p2p_build_hdr(probe, STUN_P2P_TYPE_PROBE, ++s_punch_seq);
+            memcpy(probe + STUN_P2P_HDR_LEN, s_local_mac, STUN_P2P_MAC_LEN);
             sendto(s_udp_sock, probe, sizeof(probe), 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
         }
 
@@ -401,7 +543,7 @@ static void stun_p2p_tx_task(void *arg)
                     uint8_t *pkt = malloc(total);
                     if (pkt != NULL)
                     {
-                        p2p_build_hdr(pkt, 2, ++s_punch_seq);
+                        p2p_build_hdr(pkt, STUN_P2P_TYPE_JSON, ++s_punch_seq);
                         memcpy(pkt + STUN_P2P_HDR_LEN, msg.data, json_len);
                         sendto(s_udp_sock, pkt, total, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
                         free(pkt);
@@ -422,20 +564,27 @@ static void stun_p2p_tx_task(void *arg)
     vTaskDelete(NULL);
 }
 
-/* ---------------- 对外接口 ---------------- */
-/* 管理任务: 串行处理异步命令 (查询/上报/打洞启动),
- * 阻塞的 STUN 查询只在本任务内发生 */
+/* ---------------- 管理任务: 命令分发 + 周期维护 ----------------
+ * (内部任务, 归属于任务层; 阻塞查询均在此, 不阻塞调用方)
+ * 维护内容 (每 STUN_MGR_CYCLE_MS 轮转, 无命令时也运行):
+ *   1. 周期刷新自身映射 (每 STUN_MAP_REFRESH_CYCLES 轮一次, 保 NAT 映射新鲜)
+ *   2. initiator(遥控器) 未连接时: 重发 700 重试交换 (对方可能重启/换地址)
+ *   3. responder(车): 无主动重试, 静默待命等遥控器发来 700 */
 static void stun_mgr_task(void *arg)
 {
     stun_cmd_msg_t cmd_msg;
+    uint32_t cycle_cnt = 0;
+    TickType_t last_cycle = xTaskGetTickCount();
 
     while (1)
     {
-        if (xQueueReceive(s_cmd_queue, &cmd_msg, portMAX_DELAY) != pdTRUE)
+        /* 队列阻塞带超时: 有命令立即处理, 无命令则到点做维护 */
+        if (xQueueReceive(s_cmd_queue, &cmd_msg, pdMS_TO_TICKS(STUN_MGR_CYCLE_MS)) != pdTRUE)
         {
-            continue;
+            cmd_msg.cmd = STUN_CMD_INVALID; /* 超时 → 维护周期 */
         }
 
+        /* ---------- 命令分发 ---------- */
         switch (cmd_msg.cmd)
         {
         case STUN_CMD_QUERY_REPORT:
@@ -457,6 +606,7 @@ static void stun_mgr_task(void *arg)
                 {
                     cmd_msg.callback();
                 }
+                s_ever_started = true;
                 stun_p2p_start(cmd_msg.peer_ip, cmd_msg.peer_port, cmd_msg.parser);
             }
             else
@@ -466,35 +616,105 @@ static void stun_mgr_task(void *arg)
             break;
 
         case STUN_CMD_PUNCH:
-            /* 映射未就绪则先查询, 再打洞 */
+            /* 映射未就绪则先查询 */
             if (!g_stun_map.valid)
             {
                 stun_get_mapping();
             }
-            if (g_stun_map.valid)
+            /* peer 地址为 0: 仅获取/维护映射 (车端开机预持), 不启动打洞 */
+            if (g_stun_map.valid && cmd_msg.peer_ip != 0 && cmd_msg.peer_port != 0)
             {
+                s_ever_started = true;
                 stun_p2p_start(cmd_msg.peer_ip, cmd_msg.peer_port, cmd_msg.parser);
             }
             break;
 
         case STUN_CMD_RECHECK_REEXCHANGE:
-            /* 2s 静默触发: 复查自身映射(复用同一 socket),
+            /* 心跳静默触发: 复查自身映射(复用同一 socket),
              * 变化 → 重发 700 通知对端新地址 (对端收到会 update_peer 重打洞);
              * 未变 → 静默是对端问题(离线/NAT超时), 保持 PUNCHING 继续试 */
-            if (stun_recheck_mapping())
+            if (stun_recheck_mapping() > 0 && s_report_cb != NULL)
             {
-                if (s_report_cb != NULL)
-                {
-                    ESP_LOGW(TAG, "mapping changed, re-exchange via 700");
-                    s_report_cb();
-                }
+                ESP_LOGW(TAG, "mapping changed, re-exchange via 700");
+                s_report_cb();
             }
             break;
 
         default:
             break;
         }
+
+        /* ---------- 周期维护 (需已启动过 P2P) ---------- */
+        if (!s_ever_started || s_p2p_stopped)
+        {
+            continue;
+        }
+
+        TickType_t now = xTaskGetTickCount();
+        if (now - last_cycle < pdMS_TO_TICKS(STUN_MGR_CYCLE_MS))
+        {
+            continue;
+        }
+        last_cycle = now;
+        cycle_cnt++;
+
+        /* 1. 周期刷新映射: 复用 socket 刷新保 NAT TTL;
+         *    变化则立即重发 700 (NAT 重映射自愈) */
+        if (g_stun_map.valid && (cycle_cnt % STUN_MAP_REFRESH_CYCLES == 0))
+        {
+            int rc = stun_recheck_mapping();
+            if (rc > 0 && s_report_cb != NULL)
+            {
+                ESP_LOGW(TAG, "periodic refresh: mapping changed, re-exchange via 700");
+                s_report_cb();
+            }
+            else if (rc < 0)
+            {
+                /* 查询失败: socket 可能已失效, 重建 */
+                ESP_LOGW(TAG, "periodic refresh fail, re-get mapping");
+                stun_get_mapping();
+                if (s_initiator && s_report_cb != NULL)
+                {
+                    /* 新 socket 新映射, 必须重新交换 */
+                    s_report_cb();
+                }
+            }
+        }
+
+        /* 2. initiator(遥控器) 断链重试: 未连接且非静默待命时,
+         *    每 STUN_MGR_CYCLE_MS 重发 700 触发交换 (对端重启场景自愈) */
+        if (s_initiator && g_stun_p2p_state != STUN_P2P_CONNECTED &&
+            g_stun_p2p_state != STUN_P2P_IDLE /* 待命不重试 */ &&
+            g_stun_map.valid && s_report_cb != NULL)
+        {
+            ESP_LOGI(TAG, "initiator retry exchange via 700");
+            s_report_cb();
+        }
     }
+}
+
+/* ==================== 对外接口 ==================== */
+
+void stun_set_role(bool initiator)
+{
+    s_initiator = initiator;
+
+    /* 顺便读一次本机 MAC (心跳携带); esp_read_mac 重复调用无害 */
+    esp_read_mac(s_local_mac, ESP_MAC_WIFI_STA);
+
+    ESP_LOGI(TAG, "role: %s", initiator ? "initiator(controller)" : "responder(car)");
+}
+
+void stun_set_peer_mac(const char *mac_str)
+{
+    if (!mac_str_to_bytes(mac_str, s_peer_mac))
+    {
+        ESP_LOGW(TAG, "peer mac invalid: %s (skip verify)", mac_str ? mac_str : "NULL");
+        s_peer_mac_valid = false;
+        return;
+    }
+    s_peer_mac_valid = true;
+    ESP_LOGI(TAG, "peer mac registered: %s", mac_str);
 }
 
 esp_err_t stun_post_cmd(stun_cmd_t cmd, uint32_t peer_ip, uint16_t peer_port, void (*callback)(void), void (*parser)(const char *))
@@ -554,6 +774,7 @@ esp_err_t stun_p2p_start(uint32_t peer_ip, uint16_t peer_port, void (*parser)(co
     s_punch_seq = 0;
     s_last_rx_tick = xTaskGetTickCount();
     g_stun_p2p_state = STUN_P2P_PUNCHING;
+    s_ever_started = true; /* 启动 mgr 维护周期 */
 
     if (!s_p2p_running)
     {

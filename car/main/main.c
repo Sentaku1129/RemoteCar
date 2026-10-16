@@ -30,6 +30,9 @@
 #include "bsp_stun.h"
 #include "sign_api.h"
 
+/* 前向声明: mqtt_joycon_process(800/700 分支)与 app_main 在定义之前引用 */
+void mqtt_event_process(const char *data);
+
 bool g_wifi_connected = false;
 int g_wifi_con_status = 0;
 int g_wifi_rssi = 0;
@@ -1136,6 +1139,16 @@ void app_main(void)
         if (g_bind_remote_dev.is_bind)
         {
             espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_RESPONDER, mqtt_event_process);
+        }
+
+        /* STUN P2P (responder): 开机即持有公网映射并周期维护(保 NAT TTL),
+         * 静默等待遥控器发来 700 交换; 收到即打洞。
+         * 长时间无心跳 → 打洞超时静默待命, 只维护映射等下次重连 */
+        if (g_bind_remote_dev.is_bind)
+        {
+            stun_set_role(false); /* responder: 静默待命, 不主动重试交换 */
+            stun_set_peer_mac(g_bind_remote_dev.remote); /* 心跳身份校验 */
+            stun_post_cmd(STUN_CMD_PUNCH, 0, 0, NULL, mqtt_event_process);
         }
     }
     else

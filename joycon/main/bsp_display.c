@@ -678,12 +678,12 @@ static void link_send_json(char *data)
     }
 }
 
-/* STUN P2P 地址交换 (MQTT 辅助):
- *   700: 遥控器→车, 上报自己的公网映射 (车应答 701 回带它的映射)
- *   701: 车→遥控器, 收到即启动打洞 */
-static void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host);
+/* ==================== STUN P2P 地址交换 (code 700, MQTT 辅助) ==================== */
 
-static void stun_report_mapping(void)
+/* 上报本机公网映射 (code 700): 作为 stun_mgr 的 callback,
+ * 开机 QUERY_REPORT / 断链重试 / 映射变化重交换 时被调用
+ * (main.c 跨文件引用, 非 static) */
+void stun_report_mapping(void)
 {
     if (!g_stun_map.valid)
     {
@@ -710,20 +710,22 @@ static void stun_report_mapping(void)
     ESP_LOGI(__func__, "stun mapping reported (700)");
 }
 
-static void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host)
+/* 收到对端(车)发来的 700 (mqtt_event_process 调用):
+ * 情形 1: P2P 未启动/待命 → 首次交换, 投递异步打洞命令
+ * 情形 2: 已运行且对端地址变化 (车 NAT 重映射后重发的 700)
+ *         → update_peer 重打洞; 地址未变则内部忽略
+ * (main.c 跨文件引用, 非 static) */
+void stun_handle_peer_response(uint32_t peer_ip_host, uint16_t peer_port_host)
 {
     uint32_t peer_ip = htonl(peer_ip_host);
     uint16_t peer_port = htons(peer_port_host);
 
     if (g_stun_p2p_state == STUN_P2P_IDLE)
     {
-        /* 情形 1: P2P 未启动 → 首次交换, 投递异步打洞命令 */
         stun_post_cmd(STUN_CMD_PUNCH, peer_ip, peer_port, NULL, NULL);
     }
     else
     {
-        /* 情形 2: 对端 NAT 重映射 (2s 静默后它重发了 700)
-         * 地址变化 → 更新 peer 重打洞; 未变 → 内部忽略 */
         stun_p2p_update_peer(peer_ip, peer_port);
     }
 }
