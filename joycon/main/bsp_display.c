@@ -693,7 +693,7 @@ void stun_report_mapping(void)
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "code", 700);
     cJSON *data = cJSON_CreateObject();
-    cJSON_AddNumberToObject(data, "ip", ntohl(g_stun_map.ip));    /* 主机序, 可读 */
+    cJSON_AddNumberToObject(data, "ip", ntohl(g_stun_map.ip)); /* 主机序, 可读 */
     cJSON_AddNumberToObject(data, "port", ntohs(g_stun_map.port));
     cJSON_AddItemToObject(root, "data", data);
     cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
@@ -1214,7 +1214,7 @@ void read_input_value_task()
                 evt.id = i;
                 evt.key_val = key_value[i];
 
-                beep_msg_t beep_evt =  (evt.key_val.key_status == KEY_PRESSED && evt.key_val.key_fsm_finished) ? beep_button : ((evt.key_val.key_status == KEY_LONG_PRESSED && !evt.key_val.key_fsm_finished) ? beep_continue : beep_none);
+                beep_msg_t beep_evt = (evt.key_val.key_status == KEY_PRESSED && evt.key_val.key_fsm_finished) ? beep_button : ((evt.key_val.key_status == KEY_LONG_PRESSED && !evt.key_val.key_fsm_finished) ? beep_continue : beep_none);
                 xQueueSend(beep_queue, &beep_evt, pdMS_TO_TICKS(50));
 
                 if (key_value[i].key_fsm_finished)
@@ -1319,16 +1319,19 @@ void display_task(void *arg)
                     {
                         if (g_bind_remote_dev.is_bind)
                         {
-                            remote_led_status = !remote_led_status;
-                            cJSON *root = cJSON_CreateObject();
-                            cJSON_AddNumberToObject(root, "code", 201);
-                            cJSON_AddBoolToObject(root, "data", remote_led_status);
-                            cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
-                            char *publish = cJSON_PrintUnformatted(root);
+                            if (evt.key_val.key_status == KEY_PRESSED && evt.key_val.key_fsm_finished)
+                            {
+                                remote_led_status = !remote_led_status;
+                                cJSON *root = cJSON_CreateObject();
+                                cJSON_AddNumberToObject(root, "code", 201);
+                                cJSON_AddBoolToObject(root, "data", remote_led_status);
+                                cJSON_AddStringToObject(root, "remote", g_bind_remote_dev.remote);
+                                char *publish = cJSON_PrintUnformatted(root);
 
-                            /* 优先级分流: ESP-NOW > STUN P2P > MQTT */
-                            link_send_json(publish);
-                            cJSON_Delete(root);
+                                /* 优先级分流: ESP-NOW > STUN P2P > MQTT */
+                                link_send_json(publish);
+                                cJSON_Delete(root);
+                            }
                         }
                     }
                     break;
