@@ -5,6 +5,7 @@
 凭证：.env 的 CF_ACCOUNT_ID / CF_D1_DATABASE_ID / CF_API_TOKEN。
 """
 import json
+import ssl
 import time
 import urllib.request
 import urllib.error
@@ -21,6 +22,16 @@ class D1Error(Exception):
     pass
 
 
+# SSL 上下文: 优先 certifi CA 包, 兜底系统证书链。
+# 宝塔自编译 Python 常缺系统 CA bundle (CERTIFICATE_VERIFY_FAILED), certifi 显式提供
+def _ssl_context() -> ssl.SSLContext:
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 def _cfg():
     account = settings.CF_ACCOUNT_ID
     db_id = settings.CF_D1_DATABASE_ID
@@ -28,8 +39,9 @@ def _cfg():
     return account, db_id, token
 
 
-def _request(url: str, payload: dict, token: str, retries: int = 2) -> dict:
+def _request(url: str, payload: dict, token: str, retries: int = 3) -> dict:
     body = json.dumps(payload).encode()
+    ctx = _ssl_context()
     last_err = None
     for attempt in range(retries + 1):
         req = urllib.request.Request(
@@ -38,7 +50,7 @@ def _request(url: str, payload: dict, token: str, retries: int = 2) -> dict:
                      "Content-Type": "application/json",
                      "User-Agent": "smart-car/1.0"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
                 out = json.loads(r.read())
             if not out.get("success"):
                 errs = out.get("errors") or []
