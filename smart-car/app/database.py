@@ -613,10 +613,10 @@ class DeviceDatabase:
             return cursor.lastrowid
 
     def list_ota_tasks(self, limit: int = 30) -> List[Dict[str, Any]]:
-        """最近的 OTA 下发记录（联固件/设备名）"""
+        """最近的 OTA 下发记录（联固件/设备名；含 firmware_id 供前端按固件聚合统计）"""
         with self.connection() as cursor:
             cursor.execute('''
-                SELECT t.id, t.status, t.detail, t.created_at,
+                SELECT t.id, t.firmware_id, t.status, t.detail, t.created_at,
                        f.version AS fw_version, f.fw_type,
                        d.device_name AS device_mac, d.name AS device_name
                 FROM ota_tasks t

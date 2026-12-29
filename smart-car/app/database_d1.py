@@ -448,7 +448,7 @@ class D1Database:
 
     def list_ota_tasks(self, limit: int = 30) -> List[Dict[str, Any]]:
         return d1.query('''
-            SELECT t.id, t.status, t.detail, t.created_at,
+            SELECT t.id, t.firmware_id, t.status, t.detail, t.created_at,
                    f.version AS fw_version, f.fw_type,
                    d.device_name AS device_mac, d.name AS device_name
             FROM ota_tasks t

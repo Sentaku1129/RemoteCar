@@ -8,6 +8,36 @@
     .panel { background: var(--card); border-radius: 12px; padding: 20px 22px; box-shadow: var(--shadow); }
     .panel h3 { font-size: 15px; margin-bottom: 14px; }
 
+    /* 类型筛选页签 */
+    .fw-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .fw-tabs button {
+        border: 1px solid var(--border); background: var(--card); color: var(--text-2);
+        border-radius: 8px; padding: 7px 16px; font-size: 13px; cursor: pointer;
+        transition: all .15s;
+    }
+    .fw-tabs button:hover { border-color: var(--primary); color: var(--primary); }
+    .fw-tabs button.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+
+    .fw-type-tag { white-space: nowrap; }
+    .r-filename { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .task-list .log-item { font-size: 13px; }
+
+    /* 最新版本徽标 */
+    .latest-badge {
+        display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+        background: var(--ok-bg); color: var(--ok); font-size: 11px; font-weight: 600;
+        vertical-align: 1px;
+    }
+
+    /* 下发统计 */
+    .fw-sent { color: var(--text-2); font-size: 13px; }
+    .fw-sent .n { color: var(--primary); font-weight: 600; }
+
+    /* MD5 复制 */
+    .md5-copy { cursor: pointer; border-bottom: 1px dashed var(--text-3); }
+    .md5-copy:hover { color: var(--primary); border-bottom-color: var(--primary); }
+
+    /* 上传表单 */
     .upload-form label { display: block; font-size: 13px; color: var(--text-2); margin: 12px 0 5px; }
     .upload-form input[type=text], .upload-form select {
         width: 100%; padding: 9px 12px;
@@ -20,15 +50,18 @@
     }
     .drop-zone:hover, .drop-zone.drag { border-color: var(--primary); background: var(--primary-bg); }
     .drop-zone.has-file { border-style: solid; border-color: var(--ok); color: var(--ok); }
+    .dz-hint { font-size: 12px; color: var(--text-3); margin-top: 6px; display: none; }
+    .dz-hint.show { display: block; }
 
-    .fw-type-tag { white-space: nowrap; }
-    .r-filename { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .task-list .log-item { font-size: 13px; }
+    /* 上传进度条 */
     .progress-mask { position: fixed; inset: 0; background: rgba(17,24,39,.5);
         display: none; align-items: center; justify-content: center; z-index: 150; color: #fff; font-size: 14px; }
     .progress-mask.show { display: flex; }
+    .progress-box { width: 320px; text-align: center; }
+    .progress-bar { height: 8px; background: rgba(255,255,255,.25); border-radius: 4px; overflow: hidden; margin-top: 10px; }
+    .progress-bar .fill { height: 100%; width: 0%; background: #fff; border-radius: 4px; transition: width .2s; }
 
-    /* 备注列：查看按钮与文字同行对齐 */
+    /* 备注列 */
     td.remark-cell { max-width: 120px; }
     .remark-btn {
         display: inline-flex; align-items: center; gap: 4px;
@@ -37,9 +70,7 @@
         max-width: 100%; vertical-align: middle;
     }
     .remark-btn:hover { text-decoration: underline; }
-    .remark-btn .txt {
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
+    .remark-btn .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* 备注浮窗 */
     .popover-mask { display: none; position: fixed; inset: 0; z-index: 120; }
@@ -50,19 +81,30 @@
         max-width: 320px; min-width: 180px; font-size: 13px; color: var(--text);
         line-height: 1.6; word-break: break-all; z-index: 130;
     }
+
+    /* 下发明细浮窗（复用 modal 体系） */
+    .sent-list { max-height: 260px; overflow-y: auto; margin: 12px 0; }
+    .sent-list .log-item { font-size: 13px; }
 </style>
 {% endblock %}
 {% block content %}
+    <div class="fw-tabs">
+        <button class="active" data-type="" onclick="setFwFilter('')">全部</button>
+        <button data-type="car" onclick="setFwFilter('car')">小车 (car)</button>
+        <button data-type="joycon" onclick="setFwFilter('joycon')">遥控器 (joycon)</button>
+    </div>
+
     <div class="table-wrap">
         <table class="grid" id="fw-table">
             <thead>
                 <tr>
                     <th style="width:44px">ID</th>
                     <th style="width:80px">类型</th>
-                    <th style="width:100px">版本</th>
+                    <th style="width:130px">版本</th>
                     <th class="r-filename">文件</th>
                     <th style="width:90px">大小</th>
-                    <th style="width:130px">MD5</th>
+                    <th style="width:120px">MD5</th>
+                    <th style="width:70px">下发</th>
                     <th style="width:110px">备注</th>
                     <th style="width:150px">上传时间</th>
                     <th style="width:90px">操作</th>
@@ -84,6 +126,7 @@
             <div class="drop-zone" id="drop-zone" onclick="document.getElementById('fw-file').click()">
                 点击或拖入 .bin 固件文件
             </div>
+            <div class="dz-hint" id="dz-hint"></div>
             <input type="file" id="fw-file" accept=".bin" style="display:none">
             <label>固件类型</label>
             <select id="fw-type">
@@ -104,12 +147,44 @@
         <div class="fw-popover" id="remark-popover"></div>
     </div>
 
+    <!-- 删除确认 -->
+    <div class="modal-mask" id="del-modal">
+        <div class="modal">
+            <h3>删除固件</h3>
+            <p id="del-info"></p>
+            <div class="btns">
+                <button class="btn" style="background:var(--hover);color:var(--text)" onclick="closeModal('del-modal')">取消</button>
+                <button class="btn btn-danger" id="del-confirm-btn">确认删除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 下发明细 -->
+    <div class="modal-mask" id="sent-modal">
+        <div class="modal">
+            <h3 id="sent-title">下发记录</h3>
+            <div class="sent-list" id="sent-list"></div>
+            <div class="btns">
+                <button class="btn" style="background:var(--hover);color:var(--text)" onclick="closeModal('sent-modal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
     <div class="toast" id="toast"></div>
-    <div class="progress-mask" id="progress-mask">上传中，请稍候...</div>
+    <div class="progress-mask" id="progress-mask">
+        <div class="progress-box">
+            <div id="progress-text">上传中，请稍候...</div>
+            <div class="progress-bar"><div class="fill" id="progress-fill"></div></div>
+        </div>
+    </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
+    let allFirmwares = [];
+    let allTasks = [];
+    let fwFilter = '';
+
     function esc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g,
             c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -125,35 +200,118 @@
         return b >= 1048576 ? (b/1048576).toFixed(2)+' MB' : (b/1024).toFixed(0)+' KB';
     }
 
+    function setFwFilter(type) {
+        fwFilter = type;
+        document.querySelectorAll('.fw-tabs button').forEach(b =>
+            b.classList.toggle('active', b.dataset.type === type));
+        renderFirmwares();
+    }
+
+    // ===== 固件列表 =====
     async function loadFirmwares() {
         const res = await fetch('/admin/api/firmwares');
         if (res.status === 401) { location.href = '/admin/login'; return; }
         const json = await res.json();
+        allFirmwares = json.data || [];
+        renderFirmwares();
+    }
+
+    function renderFirmwares() {
+        const list = fwFilter
+            ? allFirmwares.filter(f => f.fw_type === fwFilter)
+            : allFirmwares;
+
+        // 每类型最新版本（列表已按 id 倒序，首个即最新）
+        const latestIds = new Set(['car', 'joycon'].map(t => {
+            const first = allFirmwares.find(f => f.fw_type === t);
+            return first && first.id;
+        }));
+
+        // 各固件下发统计
+        const sentStats = {};
+        for (const t of allTasks) {
+            const s = sentStats[t.firmware_id] || (sentStats[t.firmware_id] = {n: 0, devices: []});
+            s.n++;
+            if (s.devices.length < 10) s.devices.push(t);
+        }
+
         const tbody = document.getElementById('fw-tbody');
         const empty = document.getElementById('fw-empty');
         const table = document.getElementById('fw-table');
 
-        if (!json.data.length) {
+        if (!list.length) {
             table.style.display = 'none'; empty.style.display = 'block';
+            empty.textContent = fwFilter ? `暂无${fwFilter === 'car' ? '小车' : '遥控器'}固件` : '暂无固件，先上传一个';
         } else {
             table.style.display = ''; empty.style.display = 'none';
-            tbody.innerHTML = json.data.map(f => `
+            tbody.innerHTML = list.map(f => {
+                const st = sentStats[f.id] || {n: 0, devices: []};
+                const isLatest = latestIds.has(f.id);
+                return `
                 <tr>
                     <td>${f.id}</td>
                     <td><span class="tag ${f.fw_type === 'car' ? 'tag-car' : 'tag-remote'} fw-type-tag">${f.fw_type === 'car' ? '小车' : '遥控'}</span></td>
-                    <td>v${esc(f.version)}</td>
+                    <td><span class="mono">v${esc(f.version)}</span>${isLatest ? '<span class="latest-badge">最新</span>' : ''}</td>
                     <td class="r-filename mono" title="${esc(f.filename)}">${esc(f.filename)}</td>
                     <td>${fmtSize(f.size)}</td>
-                    <td class="mono" style="font-size:12px" title="${esc(f.md5)}">${esc((f.md5||'').slice(0,8))}…</td>
+                    <td class="mono" style="font-size:12px"><span class="md5-copy" title="点击复制完整 MD5" onclick="copyMd5('${esc(f.md5)}')">${esc((f.md5||'').slice(0,8))}…</span></td>
+                    <td class="fw-sent">${st.n
+                        ? `<a href="javascript:void(0)" onclick="showSentDetail(${f.id})"><span class="n">${st.n}</span> 次</a>`
+                        : '<span style="color:var(--text-3)">—</span>'}</td>
                     <td class="remark-cell">${f.remark
                         ? `<button class="remark-btn" data-remark="${esc(f.remark)}" onclick="showRemark(event, this)"><span class="txt">${esc(f.remark)}</span>📋</button>`
                         : '<span style="color:var(--text-3)">—</span>'}</td>
                     <td>${esc((f.created_at||'').slice(5,16))}</td>
                     <td style="white-space:nowrap">
-                        <button class="btn btn-danger" data-version="${esc(f.version)}" onclick="deleteFw(${f.id}, this.dataset.version)">删除</button>
+                        <button class="btn btn-danger" onclick="askDeleteFw(${f.id})">删除</button>
                     </td>
-                </tr>`).join('');
+                </tr>`;
+            }).join('');
         }
+    }
+
+    async function loadTasks() {
+        const res = await fetch('/admin/api/ota/tasks');
+        if (res.status === 401) { location.href = '/admin/login'; return; }
+        const json = await res.json();
+        allTasks = json.data || [];
+        renderTasks();
+        renderFirmwares();  // 统计列依赖任务数据
+    }
+
+    function renderTasks() {
+        const box = document.getElementById('task-list');
+        if (!allTasks.length) {
+            box.innerHTML = '<div style="color:var(--text-3);font-size:13px;text-align:center;padding:16px 0">暂无下发记录</div>';
+            return;
+        }
+        box.innerHTML = allTasks.map(t => `
+            <div class="log-item">
+                <span class="what">${esc(t.device_name || t.device_mac || '?')} → ${esc(t.fw_type || '')} v${esc(t.fw_version || '?')}</span>
+                <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
+            </div>`).join('');
+    }
+
+    // ===== 下发明细 =====
+    function showSentDetail(fwId) {
+        const f = allFirmwares.find(x => x.id === fwId);
+        if (!f) return;
+        const tasks = allTasks.filter(t => t.firmware_id === fwId);
+        document.getElementById('sent-title').innerHTML =
+            `v${esc(f.version)} 下发记录（${tasks.length} 次）`;
+        document.getElementById('sent-list').innerHTML = tasks.map(t => `
+            <div class="log-item">
+                <span class="what">${esc(t.device_name || t.device_mac || '?')}</span>
+                <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
+            </div>`).join('') || '<div style="color:var(--text-3)">无记录</div>';
+        document.getElementById('sent-modal').classList.add('show');
+    }
+
+    // ===== MD5 复制 =====
+    function copyMd5(md5) {
+        navigator.clipboard.writeText(md5).then(
+            () => toast('MD5 已复制'),
+            () => toast('复制失败，完整值: ' + md5, false));
     }
 
     // ===== 备注浮窗 =====
@@ -164,7 +322,6 @@
         pop.textContent = btn.dataset.remark;
         mask.classList.add('show');
         pop.style.visibility = 'hidden';
-        // 定位：优先在按钮下方，越界则翻到上方/左移
         let top = btn.getBoundingClientRect().bottom + 6;
         if (top + pop.offsetHeight > window.innerHeight - 8)
             top = Math.max(btn.getBoundingClientRect().top - pop.offsetHeight - 6, 8);
@@ -176,21 +333,6 @@
     }
     function closeRemark() { document.getElementById('remark-mask').classList.remove('show'); }
 
-    async function loadTasks() {
-        const res = await fetch('/admin/api/ota/tasks');
-        const json = await res.json();
-        const box = document.getElementById('task-list');
-        if (!json.data.length) {
-            box.innerHTML = '<div style="color:var(--text-3);font-size:13px;text-align:center;padding:16px 0">暂无下发记录</div>';
-            return;
-        }
-        box.innerHTML = json.data.map(t => `
-            <div class="log-item">
-                <span class="what">${esc(t.device_name || t.device_mac || '?')} → ${esc(t.fw_type || '')} v${esc(t.fw_version || '?')}</span>
-                <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
-            </div>`).join('');
-    }
-
     // ===== 上传 =====
     const dz = document.getElementById('drop-zone');
     const fileInput = document.getElementById('fw-file');
@@ -200,21 +342,50 @@
         if (ev === 'drop' && e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
     }));
     fileInput.onchange = () => setFile(fileInput.files[0]);
+
+    // 从文件名提取版本号: joycon_1.2.0.bin / car-v1.2.0.bin / 1.2.0.bin 等
+    function guessVersion(filename) {
+        const m = String(filename).match(/[v_\-]?(\d+\.\d+(?:\.\d+)?)/i);
+        return m ? m[1] : '';
+    }
+
     function setFile(f) {
         if (!f) return;
         if (!f.name.endsWith('.bin')) { toast('仅支持 .bin 文件', false); return; }
-        fileInput.files = new DataTransfer ? fileInput.files : fileInput.files;
         const dt = new DataTransfer(); dt.items.add(f); fileInput.files = dt.files;
         dz.classList.add('has-file');
         dz.textContent = `${f.name} (${fmtSize(f.size)})`;
+
+        // 超过分区上限提醒（与后端 4MB 校验一致，提前给用户反馈）
+        const hint = document.getElementById('dz-hint');
+        if (f.size > 4 * 1024 * 1024) {
+            hint.textContent = `⚠ 文件 ${(f.size/1048576).toFixed(2)} MB 超过 4MB 上限，将被拒绝`;
+            hint.style.color = 'var(--danger)';
+            hint.classList.add('show');
+        } else {
+            hint.textContent = `固件大小正常 (${(f.size/1024).toFixed(0)} KB，上限 4MB)`;
+            hint.style.color = 'var(--text-3)';
+            hint.classList.add('show');
+        }
+
+        // 版本号自动预填（用户已手填则不覆盖）
+        const vInput = document.getElementById('fw-version');
+        const guessed = guessVersion(f.name);
+        if (guessed && !vInput.value.trim()) vInput.value = guessed;
+
+        // 类型自动预填（文件名含 car/joycon 时）
+        const lower = f.name.toLowerCase();
+        if (lower.includes('car')) document.getElementById('fw-type').value = 'car';
+        else if (lower.includes('joycon')) document.getElementById('fw-type').value = 'joycon';
     }
 
-    async function uploadFirmware() {
+    function uploadFirmware() {
         const file = fileInput.files[0];
         const version = document.getElementById('fw-version').value.trim();
         const fw_type = document.getElementById('fw-type').value;
         const remark = document.getElementById('fw-remark').value.trim();
         if (!file) { toast('请先选择固件文件', false); return; }
+        if (file.size > 4 * 1024 * 1024) { toast('固件超过 4MB 上限', false); return; }
         if (!version) { toast('请填写版本号', false); return; }
 
         const fd = new FormData();
@@ -223,34 +394,76 @@
         fd.append('type', fw_type);
         fd.append('remark', remark);
 
-        document.getElementById('progress-mask').classList.add('show');
-        try {
-            const res = await fetch('/admin/api/firmwares/upload', {method: 'POST', body: fd});
-            const json = await res.json();
-            if (json.success) {
-                toast(`上传成功 (${fmtSize(json.size)})`);
-                dz.classList.remove('has-file');
-                dz.textContent = '点击或拖入 .bin 固件文件';
-                document.getElementById('fw-version').value = '';
-                document.getElementById('fw-remark').value = '';
-                loadFirmwares();
-            } else {
-                toast(json.error || '上传失败', false);
+        // XHR 带上传进度（fetch 无上传进度事件）
+        const mask = document.getElementById('progress-mask');
+        const fill = document.getElementById('progress-fill');
+        const ptext = document.getElementById('progress-text');
+        mask.classList.add('show');
+        fill.style.width = '0%';
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/admin/api/firmwares/upload');
+        xhr.upload.onprogress = e => {
+            if (e.lengthComputable) {
+                const pct = Math.round(e.loaded / e.total * 100);
+                fill.style.width = pct + '%';
+                ptext.textContent = `上传中 ${pct}% (${fmtSize(e.loaded)} / ${fmtSize(e.total)})`;
             }
-        } catch (e) {
-            toast('上传异常: ' + e.message, false);
-        } finally {
-            document.getElementById('progress-mask').classList.remove('show');
-        }
+        };
+        xhr.onload = () => {
+            try {
+                const json = JSON.parse(xhr.responseText);
+                if (json.success) {
+                    ptext.textContent = '处理中...';
+                    toast(`上传成功 (${fmtSize(json.size)})`);
+                    dz.classList.remove('has-file');
+                    dz.textContent = '点击或拖入 .bin 固件文件';
+                    document.getElementById('dz-hint').classList.remove('show');
+                    document.getElementById('fw-version').value = '';
+                    document.getElementById('fw-remark').value = '';
+                    loadFirmwares();
+                } else {
+                    toast(json.error || '上传失败', false);
+                }
+            } catch (_) {
+                toast('响应解析失败 (HTTP ' + xhr.status + ')', false);
+            } finally {
+                mask.classList.remove('show');
+            }
+        };
+        xhr.onerror = () => { mask.classList.remove('show'); toast('网络异常，上传中断', false); };
+        xhr.send(fd);
     }
 
-    async function deleteFw(id, ver) {
-        if (!confirm(`确定删除固件 v${ver}？R2 对象将同时删除`)) return;
-        const res = await fetch(`/admin/api/firmwares/${id}`, {method: 'DELETE'});
-        const json = await res.json();
-        if (json.success) { toast('已删除'); loadFirmwares(); }
-        else toast(json.error || '删除失败', false);
+    // ===== 删除（带元信息确认） =====
+    let deleteTargetId = null;
+    function askDeleteFw(id) {
+        const f = allFirmwares.find(x => x.id === id);
+        if (!f) return;
+        deleteTargetId = id;
+        const n = allTasks.filter(t => t.firmware_id === id).length;
+        document.getElementById('del-info').innerHTML =
+            `固件 <b>${f.fw_type === 'car' ? '小车' : '遥控器'} v${esc(f.version)}</b> (${fmtSize(f.size)})<br>` +
+            `<span style="color:var(--danger)">R2 对象将同时删除，不可恢复。</span>` +
+            (n ? `<br>该固件已被下发 ${n} 次，删除后 OTA 记录将失去关联。` : '');
+        document.getElementById('del-confirm-btn').onclick = doDeleteFw;
+        document.getElementById('del-modal').classList.add('show');
     }
+    async function doDeleteFw() {
+        if (deleteTargetId == null) return;
+        closeModal('del-modal');
+        const res = await fetch(`/admin/api/firmwares/${deleteTargetId}`, {method: 'DELETE'});
+        try { const json = await res.json();
+            if (json.success) { toast('已删除'); loadFirmwares(); loadTasks(); }
+            else toast(json.error || '删除失败', false);
+        } catch (_) { toast('删除响应异常', false); }
+        deleteTargetId = null;
+    }
+
+    // Esc 关闭浮窗
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { closeRemark(); closeModal('del-modal'); closeModal('sent-modal'); }
+    });
 
     loadFirmwares();
     loadTasks();
