@@ -173,7 +173,9 @@ esp_err_t battery_read()
 
     voltage *=2;
 
-    voltage = voltage < 3300 ? 3300 : voltage;
+    /* 钳位区间与电量映射起点一致 (3400mV), 否则 3300~3400mV 段
+     * 电量算出负值: LCD 显示 "-12%", 电量条宽度截断成 uint8 上溢 */
+    voltage = voltage < 3400 ? 3400 : voltage;
     voltage = voltage > 4200 ? 4200 : voltage;
 
     // 计算电池电量百分比

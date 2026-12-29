@@ -38,7 +38,7 @@ LCD 使用 `SPI2_HOST`，SPI 时钟为 8 MHz、SPI Mode 3，仅使用单向 MOSI
 | 右摇杆 Y | ADC1_CH7 | GPIO35 |
 | 电池电压 | ADC1_CH4 | GPIO32 |
 
-电池电量约每 1 秒采样一次。摇杆中心偏移可通过设置菜单校准，并保存到 NVS。
+电池电压经 2 倍分压采样，约每 1 秒一次；3400~4200mV 线性映射到 0~100%（钳位与映射区间一致）。摇杆中心偏移可通过设置菜单校准，并保存到 NVS。
 
 ### 按键与提示
 
@@ -95,7 +95,9 @@ flowchart LR
     end
     E["display_task<br/>(核心1, 状态机)"]
     F{"g_espnow_link_ok?"}
+    F2{"g_stun_p2p_state<br/>== CONNECTED?"}
     G["bsp_espnow<br/>espnow_send_task"]
+    G2["bsp_stun<br/>stun_tx_task"]
     H["publish_queue →<br/>mqtt_publish_task"]
     I["阿里云 IoT MQTT"]
     J["车"]
@@ -105,13 +107,18 @@ flowchart LR
     B -->|"key_value[] 全局数组"| C
     C -->|"input_queue"| E
     D -->|"type=2 遥控数据"| E
-    E -->|"cJSON 101/201"| F
+    E -->|"cJSON 101/201/800"| F
     F -->|"true 本地直连"| G
     G ==>|"ESP-NOW 直发"| J
-    F -->|"false 云端兜底"| H
+    F -->|"false"| F2
+    F2 -->|"true P2P 直连"| G2
+    G2 ==>|"UDP 打洞直发"| J
+    F2 -->|"false 云端兜底"| H
     H --> I
     I -.-> J
     G -.->|"心跳 code:100<br/>500ms/3轮超时"| F
+    G2 -.->|"STUN 心跳/保活<br/>500ms 静默判定"| F2
+    I -.->|"code:700 地址交换"| G2
 ```
 
 ### 任务一览
@@ -122,8 +129,10 @@ flowchart LR
 | `button_task` | `bsp_key_fsm.c` | 10ms | 4 按键状态机轮询（消抖/长按/多击） |
 | `read_input_value_task` | `bsp_display.c` | 50ms | 将摇杆虚拟按键（200ms 节流）与按键 FSM 结果封装为 `input_event_t` 投递 `input_queue`，并联动蜂鸣器 |
 | `read_joystick_value_task` | `bsp_display.c` | 50ms(本地)/500ms(云端) | 取四轴归一化值减去 NVS 偏移后组装遥控数据（type=2）入队；周期随链路自适应 |
-| `display_task` | `bsp_display.c` | 事件驱动 | 仪表盘/菜单双模式状态机；组装 101/201/600 报文并按链路分流 |
+| `display_task` | `bsp_display.c` | 事件驱动 | 仪表盘/菜单双模式状态机；组装 101/201/800 报文并按三级链路分流 |
 | `espnow_recv_task` / `espnow_send_task` | `bsp_espnow.c` | 事件驱动 | ESP-NOW 收发串行化 + 心跳探测/应答；车端接收解析回调复用 `mqtt_event_process` |
+| `stun_mgr_task` | `bsp_stun.c` | 5s 轮转 | STUN 命令队列串行分发（DNS/STUN 查询等阻塞操作收敛于此）；周期刷新 NAT 映射（保 TTL）；initiator 断链重发 700 重试交换 |
+| `stun_rx_task` / `stun_tx_task` | `bsp_stun.c` | 事件驱动/周期 | P2P 报文收发：rx select 收包+回 ACK+业务回调；tx 探测(打洞期 500ms)/保活心跳+业务队列发送 |
 | `mqtt_publish_task` | `main.c` | 队列阻塞 | 统一向 `/<ProductKey>/<DeviceName>/user/joycon` 主题 QoS1 发布，并释放动态消息内存 |
 | `beep_task` | `main.c` | 队列阻塞 | 根据 `beep_queue` 消息驱动蜂鸣器（单击短鸣/长按长鸣） |
 
@@ -224,17 +233,36 @@ flowchart TB
 - **控制链路为开环**：车端不回传执行确认，遥控器凭心跳（ESP-NOW 链路）或 MQTT 连接状态判断链路健康。
 - **菜单导航轴映射**：左摇杆仅取左右、右摇杆仅取上下作为菜单导航事件，与遥控使用的轴（左Y/右X）错开，避免冲突。
 
-### ESP-NOW 本地直连（双链路自动切换）
+### 链路分级（三级自动切换）
 
-当遥控器与车在同一局域网（同一路由器 2.4G）时，控制指令自动切换为 **ESP-NOW 直连**，绕过云端；本地链路失效时自动回落 MQTT。两端共用同一份 `bsp_espnow.c/h`：
+控制指令按优先级分流：**ESP-NOW（同局域网）> STUN P2P（跨网 UDP 直连）> MQTT 云端（兜底）**。MQTT 为所有设备共享约 5 条/秒的总量限制，仅在前两级均不可用时使用。两端共用同一份 `bsp_espnow.c/h` 与 `bsp_stun.c/h`：
+
+- **链路分流**：`display_task` 发送控制报文时经 `link_send_json()` 依次检查 `g_espnow_link_ok` → `g_stun_p2p_state == STUN_P2P_CONNECTED` → `publish_queue`。**三级链路报文格式完全一致**（JSON），车端 `mqtt_event_process` 统一解析，对链路无感知。
+- **失控保护**：车端已有 3s 指令看门狗（`cmd_watchdog_feed`），ESP-NOW 与 STUN P2P 控制流同样喂狗；WiFi 断开/MQTT 断开均立即 `car_safe_stop()`。
+- **失控保护（遥控器视角）**：链路健康凭心跳判断——ESP-NOW 探测 3 轮无应答、STUN P2P 保活周期内无对端报文，均立即降级回落下一级链路，控制流不中断。
+
+#### ESP-NOW 本地直连
+
+当遥控器与车在同一局域网（同一路由器 2.4G）时，控制指令自动切换为 ESP-NOW 直连，绕过云端与公网：
 
 - **初始化**：绑定结构 `g_bind_remote_dev.remote` 即对端设备标识（实际为 STA MAC，由 `bind_device`/`get_binddev` 从服务器获取）。两端拿到后调用 `espnow_init(remote, role, parser)`，peer 信道设 0 自动跟随当前 STA 信道；菜单内绑定/解绑会同步启动/停止 ESP-NOW。
-- **心跳探测**（`code:100`）：遥控器（INITIATOR）每 500ms 发探测包，车（RESPONDER）原样应答；连续 3 轮无应答判定链路失效，回落云端并以 2s 周期重试本地链路。
-- **链路分流**：`display_task` 发送 code 101/201 时检查 `g_espnow_link_ok`——本地链路走 `espnow_send_json()`，云端走原 `publish_queue`。**报文格式与 MQTT 完全一致**（JSON），车端 `mqtt_event_process` 统一解析，对链路无感知。
-- **帧率自适应**：本地链路时摇杆上报周期从 500ms 提升到 **50ms（20Hz）**，云端保持 500ms。
-- **失控保护**：车端已有 3s 指令看门狗（`cmd_watchdog_feed`），ESP-NOW 控制流同样喂狗；WiFi 断开/MQTT 断开均立即 `car_safe_stop()`。
+- **心跳探测**（`code:100`）：遥控器（INITIATOR）每 500ms 发探测包，车（RESPONDER）原样应答；连续 3 轮无应答判定链路失效，回落下一级并以 2s 周期重试本地链路。
 - **发送串行化**：`esp_now_send` 非线程安全且可能返回 NO_MEM，所有发送（含心跳应答）收敛到单一发送任务队列。
-- **绑定同步（code 600）**：遥控器在菜单中绑定/解绑成功后，经当前生效链路（ESP-NOW 优先、MQTT 兜底）向车发送 `{"code":600,"data":{"bind":true/false,"mac":"<遥控器MAC>","name":"<设备名>"}}`；车端收到后实时更新绑定状态——绑定则拉起 ESP-NOW 应答链路，解绑则安全停车并软停机 ESP-NOW，全程免重启。反向（车端发起、遥控器接收）同样支持。模块提供 `espnow_soft_stop()`：保留任务与队列仅停止收发，供解析回调上下文安全调用（避免在回调里删除自身任务）。
+
+#### STUN P2P 跨网直连（`bsp_stun.c`）
+
+两端不在同一局域网时，通过 STUN 服务器发现各自的公网 UDP 映射地址，再用 MQTT 交换地址（`code:700`）并互发探测包完成 UDP 打洞，建立 P2P 直连——控制流不经过云端，无 MQTT 限流约束：
+
+- **地址交换（code 700，经 MQTT 转发）**：双方各自向 STUN 服务器（`stun.l.google.com:19302`，RFC 5389 Binding）查询本机公网 `ip:port`，映射结果随 `{"code":700,"data":{"ip":<int>,"port":<int>},"remote":"<对端MAC>"}` 经云端转发给对端；云端按 `remote` 字段寻址。遥控器（initiator）在 `MQTT_EVENT_CONNECTED` 后发起首次交换，车（responder）开机即持有映射静默待命。
+- **打洞与连通判定**：双方拿到对端地址后互发探测包（500ms 周期）；首次互通（收到探测包或其 ACK）即进入 `STUN_P2P_CONNECTED`。打洞持续失败 15s 转入静默待命。
+- **NAT 自愈**：mgr 任务每 25s 复查映射（小于常见 NAT TTL 30s）保映射新鲜；发现 NAT 重映射立即重发 700 重新交换。收包侧检测到对端地址变化但 MAC 身份合法时，同样触发重新交换流程。
+- **心跳与降级**：连接态每 500ms 发保活探测；一个保活周期内无对端任意报文判定链路失效，回落 MQTT 兜底并复查自身映射（映射变化则重发 700 自愈）。遥控器断链后每 5s 重发 700 重试交换。
+- **报文格式**：UDP 载荷为 `12B 二进制头（magic "TPBP" + type + seq）+ payload`；type 0/1/3 为探测/ACK/复查请求（携带发送方 MAC 供身份校验），type 2 为业务 JSON（与 MQTT 报文完全一致）。
+- **身份校验**：探测/复查请求携带 6B 发送方 STA MAC，接收方校验其与绑定对端一致才接受，防止无关 UDP 流量误入。
+- **架构约束**：STUN 查询与 P2P 收发共用同一 UDP socket（对外端口必须一致才能打洞）；查询期间置 `s_stun_busy` 让 rx 任务让出收包权，避免 STUN 响应被 P2P 接收路径抢走。所有阻塞操作（DNS/STUN 查询）收敛在 `stun_mgr_task`，不阻塞 MQTT 事件循环。
+- **限制**：对称型 NAT（Symmetric NAT）无法打洞，双方至少一端为锥形 NAT；此场景自动回落 MQTT。
+- **绑定同步（code 800）**：遥控器在菜单中绑定/解绑成功后，经当前生效链路（ESP-NOW > STUN P2P > MQTT）向车发送 `{"code":800,"data":{"bind":true/false,"mac":"<遥控器MAC>","name":"<设备名>"}}`；车端收到后实时更新绑定状态——绑定则拉起 ESP-NOW 应答链路并预持 STUN 映射，解绑则安全停车并软停机 ESP-NOW 与 STUN P2P，全程免重启。反向（后台网页发起、遥控器接收）同样支持，smart-car 后台下发相同格式。模块提供 `espnow_soft_stop()`/`stun_p2p_stop()`：保留任务与队列仅停止收发，供解析回调上下文安全调用（避免在回调里删除自身任务）。
+- **OTA 升级（code 600）**：后台「设备管理 → OTA」经 MQTT 下发 `{"code":600,"url":"https://..."}`，`ota_start_async()` 异步下载升级（不阻塞 MQTT 事件循环）。**600 已从绑定同步让位给 OTA**，绑定同步统一使用 800。
 
 ### 软件环境
 - **开发框架**: ESP-IDF (Espressif IoT Development Framework)
@@ -257,12 +285,15 @@ flowchart TB
 joycon/
 ├── CMakeLists.txt          # 项目级构建脚本
 ├── sdkconfig               # 项目配置文件 (Kconfig)
-├── partitions.csv          # 分区表定义
+├── partitions.csv          # 分区表定义 (双 OTA 分区 + spiffs)
 ├── main/                   # 核心应用源码
-│   ├── main.c              # 程序入口，系统初始化，任务创建
-│   ├── bsp_display.c       # LCD 驱动与 UI 绘制逻辑 (ST7567)
-│   ├── bsp_joystick.c      # 摇杆 ADC 采集与校准
+│   ├── main.c              # 程序入口，系统初始化，任务创建，MQTT/OTA 事件处理
+│   ├── bsp_display.c       # LCD 驱动与 UI 绘制逻辑 (ST7567)，链路分流与绑定流程
+│   ├── bsp_joystick.c      # 摇杆 ADC 采集与校准，电池电量采样
 │   ├── bsp_key_fsm.c       # 按键状态机 (消抖、长按检测)
+│   ├── bsp_espnow.c        # ESP-NOW 本地直连链路 (与 car 端共用同一份实现)
+│   ├── bsp_stun.c          # STUN 打洞 UDP P2P 直连链路 (与 car 端共用同一份实现)
+│   ├── bsp_ota.c           # MQTT 触发的固件 OTA 升级
 │   ├── bsp_http.c          # HTTP 网络请求封装
 │   ├── bsp_dns.c           # DNS 解析服务
 │   └── include/            # 头文件
@@ -305,10 +336,13 @@ idf.py -p PORT flash monitor
     - 设备绑定/解绑流程。
     - 系统设置与重置。
 3.  **智能配网**: 支持通过 NVS 存储和读取 WiFi 配置。
-4.  **云端互联**:
+4.  **多链路控制**:
     - 通过 HTTP 获取可绑定的车辆列表。
-    - 通过 MQTT 实时发送摇杆控制数据 (JSON 格式)。
-5.  **低功耗设计**: (待实现) 支持空闲自动息屏等功能。
+    - 同局域网自动 ESP-NOW 直连（50ms/20Hz 高帧率）。
+    - 跨网 STUN P2P UDP 直连（打洞免云转发）。
+    - MQTT 云端兜底（500ms 低帧率，避开限流）。
+5.  **OTA 升级**: 后台经 MQTT 下发固件地址，设备异步下载升级（双 OTA 分区）。
+6.  **低功耗设计**: (待实现) 支持空闲自动息屏等功能。
 
 ## 📝 开发注意事项
 
@@ -320,6 +354,32 @@ idf.py -p PORT flash monitor
 We will get back to you as soon as possible.
 
 ## 📋 更新日志 (Changelog)
+
+### V1.0.2 (feature/stun-p2p)
+
+**STUN P2P 跨网直连 + 三级链路 + 协议一致性修复。**
+
+#### 🔴 协议与功能
+
+- **600/800 协议码三端统一** (`car/main/main.c`)
+  绑定同步从 600 迁移到 800（与遥控器 `send_bind_sync`、smart-car 后台 `_push_bind_sync` 一致）；车端原来按 600 解析导致"免重启解绑"完全失效。同时车端接入 OTA（`code 600 + url` → `ota_start_async`），与遥控器端和后台 OTA 推送格式对齐。
+- **电池电量钳位区间错误** (`bsp_joystick.c`)
+  下限钳位 3300mV 与映射起点 3400mV 不一致：3300~3400mV 段电量算出 **-12**，LCD 显示 "-12%" 且电量条宽度溢出为 255 画满整行。钳位改为 3400。
+
+#### 🟠 STUN P2P 健壮性
+
+- **车端待命时 NAT 映射不维护** (`bsp_stun.c`)
+  `STUN_CMD_PUNCH(0,0)`（车端开机预持映射）不置 `s_ever_started`，mgr 周期维护被跳过：待命期间映射过期（NAT TTL ~30s），遥控器重连时交换到旧地址打洞失败。现查询型命令也开启周期维护。
+- **开机 700 上报与 MQTT 连接竞态** (`joycon/main.c`)
+  原在 `app_main` 里 `start_mqtt_app()` 后立即异步发 700，TLS+认证需数秒，消息发布被静默丢弃且无自愈路径。首次交换移到 `MQTT_EVENT_CONNECTED` 事件中触发。
+- **STUN 查询与 P2P 收包互相偷包** (`bsp_stun.c`)
+  mgr 的周期映射复查与 rx_task 在同一 UDP socket 上并发 recv，STUN 响应可能被 rx_task 抢走丢弃 → 复查失败 → `stun_get_mapping` 会 close 一个正被 select 的 socket（未定义行为）。查询期间置 `s_stun_busy`，rx_task 让出收包权。
+- **initiator 静默待命时不再重试交换** (`bsp_stun.c`)
+  IDLE（打洞超时待命）状态也重发 700 唤醒对端；复查命令投递加 2s 限流（命令队列深度仅 4，防挤占）。
+- **P2P 链路帧率 50ms** (`bsp_display.c`)
+  上报周期从仅认 `g_espnow_link_ok` 扩展到 `STUN_P2P_CONNECTED` 也走 50ms 高帧率。
+- **解绑不停 STUN / 遥控器不校验对端 MAC** (`bsp_display.c`/`main.c`)
+  所有解绑路径（菜单解绑、收到 800 解绑通知）补 `stun_p2p_stop()`；所有绑定路径补 `stun_set_peer_mac()` + 重新发起 700 交换。车端 800 解绑/绑定分支同步补齐 STUN 启停。
 
 ### V1.0.1
 

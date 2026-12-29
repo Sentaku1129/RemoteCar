@@ -28,6 +28,7 @@
 #include "bsp_light.h"
 #include "bsp_espnow.h"
 #include "bsp_stun.h"
+#include "bsp_ota.h"
 #include "sign_api.h"
 
 /* 前向声明: mqtt_joycon_process(800/700 分支)与 app_main 在定义之前引用 */
@@ -667,9 +668,10 @@ static void mqtt_joycon_process(cJSON *root, int code)
     }
     break;
 
-    case 600: /* 绑定同步: {"code":600,"data":{"bind":true/false,"mac":"","name":""}}
-               * 遥控器绑定/解绑操作后经当前链路(ESP-NOW/MQTT)下发,
-               * 车端据此实时更新本地绑定状态, 免重启生效 */
+    case 800: /* 绑定同步: {"code":800,"data":{"bind":true/false,"mac":"","name":""}}
+               * 遥控器/后台经当前链路(ESP-NOW/STUN P2P/MQTT)下发,
+               * 车端据此实时更新本地绑定状态, 免重启生效
+               * (600 已让位给 OTA 指令, 绑定同步统一用 800, 与遥控器/后台一致) */
     {
         if (data_json == NULL)
         {
@@ -695,19 +697,24 @@ static void mqtt_joycon_process(cJSON *root, int code)
 
         if (bind)
         {
-            /* 绑定: 更新对端标识(遥控器 MAC)并拉起 ESP-NOW 应答链路 */
+            /* 绑定: 更新对端标识(遥控器 MAC)并拉起 ESP-NOW 应答链路,
+             * STUN P2P 登记新对端并预持映射 (等遥控器发 700 交换) */
             snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", mac);
             g_bind_remote_dev.is_bind = true;
             espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_RESPONDER, mqtt_event_process);
+            stun_set_role(false);
+            stun_set_peer_mac(g_bind_remote_dev.remote);
+            stun_post_cmd(STUN_CMD_PUNCH, 0, 0, NULL, mqtt_event_process);
         }
         else
         {
-            /* 解绑: 安全停车, 清空绑定, 软停机 ESP-NOW
-             * (600 从 espnow 解析回调进来时不能 deinit 删自身任务, 软停机保留任务) */
+            /* 解绑: 安全停车, 清空绑定, 软停机 ESP-NOW 与 STUN P2P
+             * (从 espnow/stun 解析回调进来时不能 deinit 删自身任务, 软停机保留任务) */
             car_safe_stop();
             g_bind_remote_dev.is_bind = false;
             memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
             espnow_soft_stop();
+            stun_p2p_stop();
         }
     }
     break;
@@ -802,8 +809,24 @@ void mqtt_event_process(const char *data)
                 }
             }
 
-            /* 101(电机)/201(灯光)/600(绑定同步) 为本地手柄控制指令 */
-            if (code == 101 || code == 201 || code == 600)
+            /* 600(OTA): {"code":600,"url":"https://..."} 后台固件升级
+             * (600 已从绑定同步让位, 与遥控器端/smart-car 后台约定一致) */
+            if (code == 600)
+            {
+                cJSON *url_json = cJSON_GetObjectItem(root, "url");
+                if (url_json != NULL && url_json->valuestring != NULL && url_json->valuestring[0] != '\0')
+                {
+                    ESP_LOGI(__func__, "OTA cmd, url: %s", url_json->valuestring);
+                    ota_start_async(url_json->valuestring);
+                }
+                else
+                {
+                    ESP_LOGE(__func__, "ota url invalid");
+                }
+            }
+
+            /* 101(电机)/201(灯光)/800(绑定同步) 为本地手柄控制指令 */
+            if (code == 101 || code == 201 || code == 800)
             {
                 mqtt_joycon_process(root, code);
             }

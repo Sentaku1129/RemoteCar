@@ -785,6 +785,12 @@ esp_err_t bind_device(void *arg)
                     /* 绑定成功即尝试建立 ESP-NOW 直连 (已初始化时为空操作);
                      * remote 若非 MAC 格式会在内部校验失败, 保持 MQTT 链路 */
                     espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
+
+                    /* STUN P2P: 登记新对端 MAC (心跳身份校验),
+                     * 并发起首次交换 (查询映射→上报 700→等对端回发) */
+                    stun_set_role(true);
+                    stun_set_peer_mac(g_bind_remote_dev.remote);
+                    stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
                 }
                 else
                 {
@@ -831,10 +837,11 @@ esp_err_t unbind_device(void *arg)
             user_free(__func__, resp);
             if (cJSON_GetObjectItem(root, "success") && cJSON_IsTrue(cJSON_GetObjectItem(root, "success")))
             {
-                /* 先通知车同步解绑 (此时 ESP-NOW 可能仍活着, 走低延迟链路)
-                 * 再软停机 espnow: 软停机保留任务, 避免 deinit 后无法再次 init */
+                /* 先通知车同步解绑 (此时 ESP-NOW/STUN P2P 可能仍活着, 走低延迟链路)
+                 * 再软停机 espnow 与 stun: 软停机保留任务, 避免 deinit 后无法再次 init */
                 send_bind_sync(false);
                 espnow_soft_stop();
+                stun_p2p_stop();
 
                 memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
                 g_bind_remote_dev.is_bind = false;
@@ -1254,8 +1261,9 @@ void read_joystick_value_task(void *arg)
         // ESP_LOGI(__func__, "offset L: x=%f y=%f; R: x=%f y=%f", joy_adjust_offset_value.left.x, joy_adjust_offset_value.left.y, joy_adjust_offset_value.right.x, joy_adjust_offset_value.right.y);
         xQueueSend(input_queue, &evt, pdMS_TO_TICKS(50));
 
-        /* 本地链路(ESP-NOW)时 50ms 高帧率上报, 云端保持 500ms (MQTT 流量限制) */
-        vTaskDelay(pdMS_TO_TICKS(g_espnow_link_ok ? 50 : 500));
+        /* 本地直连链路(ESP-NOW/STUN P2P)时 50ms 高帧率上报,
+         * 云端保持 500ms (MQTT 流量限制) */
+        vTaskDelay(pdMS_TO_TICKS((g_espnow_link_ok || g_stun_p2p_state == STUN_P2P_CONNECTED) ? 50 : 500));
     }
 }
 

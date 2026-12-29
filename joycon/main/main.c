@@ -590,12 +590,17 @@ void mqtt_event_process(const char *data)
                         snprintf(g_bind_remote_dev.remote, sizeof(g_bind_remote_dev.remote), "%s", mac);
                         g_bind_remote_dev.is_bind = true;
                         espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
+                        /* STUN P2P: 登记新对端并发起首次交换 */
+                        stun_set_role(true);
+                        stun_set_peer_mac(g_bind_remote_dev.remote);
+                        stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
                     }
                     else
                     {
                         g_bind_remote_dev.is_bind = false;
                         memset(g_bind_remote_dev.remote, 0x00, sizeof(g_bind_remote_dev.remote));
                         espnow_soft_stop();
+                        stun_p2p_stop();
                     }
                 }
                 else
@@ -660,6 +665,19 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         ESP_LOGI(__func__, "topic is %s", mqtt_topic_cloud);
 
         esp_mqtt_client_subscribe(g_mqtt_client, mqtt_topic_cloud, 1);
+
+        /* STUN P2P 首次交换在 MQTT 连接建立后才发起:
+         * 700 报文经云端转发, 若在连接前发布会被丢弃且无自愈路径 */
+        if (g_bind_remote_dev.is_bind)
+        {
+            static bool s_stun_started = false; /* MQTT 可能断连重连, 只发起一次 */
+            if (!s_stun_started)
+            {
+                s_stun_started = true;
+                stun_set_role(true); /* initiator: 断链后主动重试交换 */
+                stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
+            }
+        }
     }
     break;
 
@@ -969,15 +987,9 @@ void app_main(void)
         if (g_bind_remote_dev.is_bind)
         {
             espnow_init(g_bind_remote_dev.remote, ESPNOW_ROLE_INITIATOR, NULL);
-        }
-
-        /* STUN P2P (feature/stun-p2p): 上电即查询公网映射并经 MQTT 发起交换(700),
-         * 对端回发 700 后双方各自 UDP 打洞; 打洞成功则控制流优先走 P2P。
-         * 断链后 initiator 每 5s 重发 700 重试交换, 全程异步不阻塞 app_main */
-        if (g_bind_remote_dev.is_bind)
-        {
-            stun_set_role(true); /* initiator: 断链后主动重试交换 */
-            stun_post_cmd(STUN_CMD_QUERY_REPORT, 0, 0, stun_report_mapping, NULL);
+            /* STUN P2P 登记对端 MAC (心跳身份校验);
+             * 首次交换等 MQTT_EVENT_CONNECTED 后发起 (见 mqtt_event_handler) */
+            stun_set_peer_mac(g_bind_remote_dev.remote);
         }
     }
     else
