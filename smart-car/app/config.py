@@ -43,6 +43,8 @@ class Settings:
     ADMIN_PASSWORD_HASH: str = os.environ.get("ADMIN_PASSWORD_HASH", "")
     ADMIN_PASSWORD: str = os.environ.get("ADMIN_PASSWORD", "")
     FLASK_SECRET_KEY: str = os.environ.get("FLASK_SECRET_KEY", "smart-car-admin-secret-change-me")
+    # 本地开发调试开关: 仅监听 localhost 时生效, 见 main.py
+    FLASK_DEBUG: bool = os.environ.get("FLASK_DEBUG", "false").lower() in ("1", "true", "yes")
 
     # 业务接口 X-Api-Key 鉴权，留空则不启用
     API_KEY: str = os.environ.get("API_KEY", "")
@@ -53,7 +55,22 @@ class Settings:
     # 企业版实例接入点自动拼接为 {instanceId}.iot-amqp.{region}.aliyuncs.com:5671
     AMQP_HOST: str = os.environ.get("AMQP_HOST", "")
 
+    # Cloudflare D1 (app/d1.py)
+    CF_ACCOUNT_ID: str = os.environ.get("CF_ACCOUNT_ID", "")
+    CF_D1_DATABASE_ID: str = os.environ.get("CF_D1_DATABASE_ID", "")
+    CF_D1_DATABASE_NAME: str = os.environ.get("CF_D1_DATABASE_NAME", "")
+    # Cloudflare D1 HTTP API Token (建议仅授予 D1 读写权限)
+    CF_API_TOKEN: str = os.environ.get("CF_API_TOKEN", "")
+
+    # Cloudflare R2 (app/r2.py)
+    R2_ACCESS_KEY_ID: str = os.environ.get("R2_ACCESS_KEY_ID", "")
+    R2_SECRET_ACCESS_KEY: str = os.environ.get("R2_SECRET_ACCESS_KEY", "")
+    R2_BUCKET: str = os.environ.get("R2_BUCKET", "smartcar")
+    R2_PUBLIC_URL: str = os.environ.get("R2_PUBLIC_URL", "")
+
     DATABASE_PATH: str = os.environ.get("DATABASE_PATH", str(BASE_DIR / "data" / "remote_car.db"))
+    # 数据库后端: sqlite(默认) / d1(Cloudflare D1, 见 main.py)
+    DB_BACKEND: str = os.environ.get("DB_BACKEND", "sqlite").lower()
     LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO")
     LOG_FILE: str = os.environ.get("LOG_FILE", str(BASE_DIR / "logs" / "smart_car.log"))
 

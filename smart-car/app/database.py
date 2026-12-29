@@ -171,6 +171,8 @@ class DeviceDatabase:
     def add_device(self, product_key: str, device_name: str, device_secret: str, device_type: int, name: str) -> int:
         """新增设备，返回插入 ID；重复插入返回 -1"""
         try:
+            # name 超长截断：表定义 VARCHAR(100)，SQLite 不强制，防脏数据入库
+            name = (name or "")[:100]
             with self.connection() as cursor:
                 cursor.execute('''
                     INSERT INTO devices (product_key, device_name, device_secret, type, name,
@@ -201,7 +203,8 @@ class DeviceDatabase:
             raise
 
     def bind_device(self, device_mac, bind_mac):
-        """业务绑定：双方存在且均未绑定时双向互指（防止静默覆盖已有绑定）"""
+        """业务绑定：双方存在且均未绑定时双向互指（防止静默覆盖已有绑定）
+        判空含空字符串：与 D1 版语义一致（历史数据可能存在 ''）"""
         try:
             with self.connection() as cursor:
                 cursor.execute("SELECT remote FROM devices WHERE device_name = ?", (device_mac,))
@@ -209,10 +212,10 @@ class DeviceDatabase:
                 cursor.execute("SELECT remote FROM devices WHERE device_name = ?", (bind_mac,))
                 bind_row = cursor.fetchone()
 
-                # 任一设备不存在，或任一方已绑定，则拒绝
+                # 任一设备不存在，或任一方已绑定（含空字符串视为已绑定的脏数据场景拒绝），则拒绝
                 if self_row is None or bind_row is None:
                     return None
-                if self_row["remote"] or bind_row["remote"]:
+                if (self_row["remote"] or "") or (bind_row["remote"] or ""):
                     return None
 
                 cursor.execute('''
@@ -248,6 +251,7 @@ class DeviceDatabase:
                 "name": row["name"],
                 "type": row["type"],
                 "is_online": row["is_online"],
+                # 空字符串 remote 视为未绑定（历史脏数据，与判空语义一致）
                 "bound": None if not row["bound_mac"] else {
                     "mac": row["bound_mac"],
                     "name": row["bound_name"],
@@ -486,7 +490,8 @@ class DeviceDatabase:
                 car_dev = dev_map.get(2)      # 小车
                 if not remote_dev or not car_dev:
                     return None
-                if remote_dev["remote"] or car_dev["remote"]:
+                # 判空含空字符串（与业务绑定/ D1 版一致）
+                if (remote_dev["remote"] or "") or (car_dev["remote"] or ""):
                     return None
 
                 cursor.execute("UPDATE devices SET remote = ? WHERE id = ?",

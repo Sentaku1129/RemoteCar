@@ -2,8 +2,8 @@
 
 用于 OTA 固件管理：上传 / 列表 / 删除对象，生成公开下载 URL。
 配置来自 .env：R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET / R2_PUBLIC_URL
+（统一在 app.config.Settings 读取）
 """
-import os
 import secrets
 
 import boto3
@@ -22,10 +22,10 @@ class R2Error(Exception):
 
 
 def _cfg():
-    ak = getattr(settings, "R2_ACCESS_KEY_ID", "") or os.environ.get("R2_ACCESS_KEY_ID", "")
-    sk = getattr(settings, "R2_SECRET_ACCESS_KEY", "") or os.environ.get("R2_SECRET_ACCESS_KEY", "")
-    bucket = getattr(settings, "R2_BUCKET", "") or os.environ.get("R2_BUCKET", "") or "smartcar"
-    public = getattr(settings, "R2_PUBLIC_URL", "") or os.environ.get("R2_PUBLIC_URL", "")
+    ak = settings.R2_ACCESS_KEY_ID
+    sk = settings.R2_SECRET_ACCESS_KEY
+    bucket = settings.R2_BUCKET
+    public = settings.R2_PUBLIC_URL
     return ak, sk, bucket, public
 
 
@@ -36,7 +36,7 @@ def _s3():
     ak, sk, _, _ = _cfg()
     if not ak or not sk:
         raise R2Error("R2 未配置：请在 .env 添加 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY")
-    account = getattr(settings, "CF_ACCOUNT_ID", "") or os.environ.get("CF_ACCOUNT_ID", "")
+    account = settings.CF_ACCOUNT_ID
     _client = boto3.client(
         "s3",
         endpoint_url=f"https://{account}.r2.cloudflarestorage.com",

@@ -1,12 +1,14 @@
 """设备管理后台：登录鉴权、设备增删改查/绑定/批量操作、审计日志"""
 import functools
 import secrets
+import threading
+import time
 
 import flask
 
 from app.database import DeviceDatabase
 from app.aliyun import AliMQTT
-from app.auth import issue_challenge, verify_challenge, verify_plain_login
+from app.auth import issue_challenge, verify_challenge, verify_plain_login, RateLimited
 from app.logger import get_logger
 from app.config import settings
 
@@ -15,9 +17,23 @@ logger = get_logger("admin")
 admin_bp = flask.Blueprint("admin", __name__, url_prefix="/admin",
                            template_folder="templates", static_folder="static")
 
-# 会话存进程内存，多进程部署时需换 Redis
+# 会话存进程内存，多进程部署时需换 Redis。
+# token -> (username, created_at)；过期由 _gc_sessions 清理（登录时顺带触发）
 _sessions = {}
+SESSION_TTL = 12 * 3600  # 会话有效期 12 小时
+_sessions_lock = threading.Lock()
 ADMIN_USER = settings.ADMIN_USER
+
+
+def _gc_sessions() -> None:
+    """清理过期会话（登录/校验时顺带触发，避免长期运行内存增长与永久有效 token）"""
+    now = time.time()
+    with _sessions_lock:
+        stale = [t for t, (_, ts) in _sessions.items() if now - ts > SESSION_TTL]
+        for t in stale:
+            _sessions.pop(t, None)
+    if stale:
+        logger.info("清理 %d 个过期管理会话", len(stale))
 
 
 def get_db() -> DeviceDatabase:
@@ -35,7 +51,8 @@ def client_ip() -> str:
 def audit(action: str, target: str = "", detail: str = "") -> None:
     """记录当前登录用户的操作日志"""
     token = flask.session.get("admin_token")
-    operator = _sessions.get(token, "unknown")
+    entry = _sessions.get(token)
+    operator = entry[0] if entry else "unknown"
     try:
         get_db().add_admin_log(operator=operator, action=action,
                                target=target, detail=detail, ip=client_ip())
@@ -44,21 +61,28 @@ def audit(action: str, target: str = "", detail: str = "") -> None:
 
 
 def login_required(view):
-    """登录校验：API 返回 401，页面重定向登录"""
+    """登录校验：API 返回 401，页面重定向登录；顺带触发过期会话清理"""
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
+        _gc_sessions()
         token = flask.session.get("admin_token")
-        if not token or token not in _sessions:
+        entry = _sessions.get(token) if token else None
+        if entry is None:
             if flask.request.path.startswith("/admin/api/"):
                 return flask.jsonify({"success": False, "error": "未登录或会话已过期"}), 401
             return flask.redirect(flask.url_for("admin.login_page", next=flask.request.path))
+        # 刷新滑动过期时间（活跃会话不被中途踢出）
+        with _sessions_lock:
+            _sessions[token] = (entry[0], time.time())
         return view(*args, **kwargs)
     return wrapped
 
 
 def _create_session(username: str) -> None:
+    _gc_sessions()
     token = secrets.token_hex(32)
-    _sessions[token] = username
+    with _sessions_lock:
+        _sessions[token] = (username, time.time())
     flask.session["admin_token"] = token
     flask.session["admin_user"] = username
     flask.session.permanent = True
@@ -66,10 +90,10 @@ def _create_session(username: str) -> None:
 
 @admin_bp.route("/login", methods=["GET"])
 def login_page():
-    if flask.session.get("admin_token") in _sessions:
+    token = flask.session.get("admin_token")
+    if token and token in _sessions:
         return flask.redirect(flask.url_for("admin.dashboard"))
     return flask.render_template("login.html", error=None)
-
 
 @admin_bp.route("/login", methods=["POST"])
 def login_submit():
@@ -93,7 +117,8 @@ def login_submit():
 def logout():
     token = flask.session.get("admin_token")
     if token:
-        _sessions.pop(token, None)
+        with _sessions_lock:
+            _sessions.pop(token, None)
     flask.session.clear()
     return flask.redirect(flask.url_for("admin.login_page"))
 
@@ -135,11 +160,14 @@ def firmware_page():
 
 @admin_bp.route("/api/auth-challenge", methods=["GET"])
 def api_auth_challenge():
-    """发放登录挑战（salt+nonce）"""
+    """发放登录挑战（salt+nonce）；带 IP 限速防无成本刷接口"""
     username = flask.request.args.get("username", "")
     if not username:
         return flask.jsonify({"success": False, "error": "缺少 username"}), 400
-    return flask.jsonify({"success": True, **issue_challenge(username)})
+    try:
+        return flask.jsonify({"success": True, **issue_challenge(username, client_ip())})
+    except RateLimited as e:
+        return flask.jsonify({"success": False, "error": str(e)}), 429
 
 
 @admin_bp.route("/api/login", methods=["POST"])

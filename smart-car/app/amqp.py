@@ -318,5 +318,9 @@ class DeviceStatusSubscriber:
             self._reconnect_wait = min(reconnect_wait * 2, self.RECONNECT_MAX)
 
     def _reset_backoff(self):
-        """连接成功后重置退避时间（线程安全由 GIL 保证的简单赋值）"""
+        """连接成功后重置退避时间。
+
+        与主循环对 _reconnect_wait 的读写跨线程无锁：最坏竞争是主循环
+        恰好在重置后读到旧值多等一轮退避，无功能影响，不值得加锁。
+        """
         self._reconnect_wait = self.RECONNECT_MIN

@@ -83,7 +83,7 @@
                 </div>
             </div>
             <br>
-            <button class="btn btn-warn" onclick="unbind({{ device.id }}, '{{ device.device_name }}')">解除绑定</button>
+            <button class="btn btn-warn" onclick="unbind({{ device.id }})">解除绑定</button>
         {% else %}
             <p class="hint">该设备未绑定，可在<a href="{{ url_for('admin.devices_page') }}">设备管理</a>页建立绑定。</p>
         {% endif %}
@@ -102,7 +102,7 @@
     <div class="detail-card">
         <h3>危险操作</h3>
         <div class="btn-row">
-            <button class="btn btn-danger" onclick="del({{ device.id }}, '{{ device.device_name }}')">删除此设备</button>
+            <button class="btn btn-danger" data-mac="{{ device.device_name }}" onclick="del({{ device.id }}, this.dataset.mac)">删除此设备</button>
             <span class="hint">将同时解除绑定并删除云端设备，不可恢复</span>
         </div>
     </div>
@@ -110,8 +110,8 @@
 
 {% block scripts %}
 <script>
-    function unbind(id, mac) {
-        if (!confirm(`确定解除设备 ${mac} 的绑定关系？`)) return;
+    function unbind(id) {
+        if (!confirm(`确定解除该设备的绑定关系？`)) return;
         fetch(`/admin/api/devices/${id}/unbind`, {method: 'POST'})
             .then(r => r.json())
             .then(j => {

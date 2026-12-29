@@ -98,6 +98,8 @@ class D1Database:
                    device_type: int, name: str) -> int:
         """新增设备，返回插入 ID；重复返回 -1"""
         try:
+            # name 超长截断：表定义 VARCHAR(100)，与 SQLite 版行为一致
+            name = (name or "")[:100]
             rows = d1.query('''
                 INSERT INTO devices (product_key, device_name, device_secret, type, name,
                                      created_at, updated_at)
@@ -163,6 +165,7 @@ class D1Database:
                 "name": row["name"],
                 "type": row["type"],
                 "is_online": row["is_online"],
+                # 空字符串 remote 视为未绑定（历史脏数据，与判空语义一致）
                 "bound": None if not row["bound_mac"] else {
                     "mac": row["bound_mac"],
                     "name": row["bound_name"],
@@ -383,6 +386,7 @@ class D1Database:
             return None
 
     def batch_delete_devices(self, device_ids: List[int]) -> Dict[str, Any]:
+        """逐台删除（D1 无跨语句事务，每台独立执行；失败单台记录，不影响其余）"""
         deleted, failed = [], []
         for device_id in device_ids:
             name = self.admin_delete_device(device_id)

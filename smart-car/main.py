@@ -1,5 +1,5 @@
 import functools
-import os
+import re
 
 from app.database import DeviceDatabase
 from app.aliyun import AliMQTT
@@ -35,9 +35,8 @@ def require_api_key(view):
 
 class RemoteCarServer():
     def __init__(self, host='localhost', port=5001):
-        logger.info("服务初始化: %s:%s", host, port)
-        # 数据库后端可选：DB_BACKEND=d1（Cloudflare D1）/ sqlite（本地，默认）
-        backend = (os.environ.get("DB_BACKEND") or "sqlite").lower()
+        logger.info("服务初始化: %s:%s", host, port)        # 数据库后端可选：DB_BACKEND=d1（Cloudflare D1）/ sqlite（本地，默认）
+        backend = settings.DB_BACKEND
         if backend == "d1":
             from app.database_d1 import D1Database
             self.database = D1Database()
@@ -60,7 +59,13 @@ class RemoteCarServer():
         else:
             logger.info("AMQP 订阅未启用（AMQP_ENABLED=false）")
 
-        self.app.run(host=host, port=port, debug=True, use_reloader=False)
+        # Flask 调试器暴露 0.0.0.0 时等于向公网开放任意代码执行, 默认关闭;
+        # 本地开发显式 FLASK_DEBUG=true 打开 (仅 localhost 场景使用)
+        debug_mode = settings.FLASK_DEBUG
+        if debug_mode and host not in ("localhost", "127.0.0.1"):
+            logger.warning("FLASK_DEBUG=true 但监听 %s, 强制关闭 debug", host)
+            debug_mode = False
+        self.app.run(host=host, port=port, debug=debug_mode, use_reloader=False)
 
     def register_routes(self):
         self.app.config["CAR_DATABASE"] = self.database
@@ -94,6 +99,14 @@ class RemoteCarServer():
             if device_type not in [1, 2]:
                 device_type = 1
             device_name = data.get("name")
+
+            # MAC 格式校验: 12 位十六进制 (固件端 DeviceName 即 STA MAC)。
+            # 拒绝任意字符串: 防脏数据进阿里云 + 阻断经设备名注入下游展示层的攻击链
+            if not isinstance(device_mac, str) or not re.fullmatch(r"[0-9A-Fa-f]{12}", device_mac):
+                return flask.jsonify({
+                    "success": False,
+                    "error": "mac 必须为 12 位十六进制字符串"
+                }), 400
 
             response = self.database.get_devices(device_mac)
             if response:
@@ -236,9 +249,10 @@ class RemoteCarServer():
                 })
             return flask.jsonify({
                 "success": False,
-                "error": "valid device"
+                "error": "设备不存在或已被绑定"
             })
         except Exception as e:
+            logger.exception("bind_device 异常")
             return flask.jsonify({
                 "success": False,
                 "error": str(e)
@@ -263,8 +277,10 @@ class RemoteCarServer():
             })
 
         except Exception as e:
+            logger.exception("unbind_device 异常")
             return flask.jsonify({
                 "success": False,
+                "error": str(e),
             })
 
     def check_devices(self):

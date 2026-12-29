@@ -46,6 +46,8 @@ def setup_logging(log_file: str = "logs/smart_car.log", level: str = None,
     # 降低第三方库噪音
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     logging.getLogger("proton").setLevel(logging.WARNING)
+    # stomp.py 连接重连时 INFO 刷屏（amqp 已自行记录关键事件）
+    logging.getLogger("stomp.py").setLevel(logging.WARNING)
 
     _initialized = True
 

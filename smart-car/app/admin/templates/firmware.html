@@ -150,7 +150,7 @@
                         : '<span style="color:var(--text-3)">—</span>'}</td>
                     <td>${esc((f.created_at||'').slice(5,16))}</td>
                     <td style="white-space:nowrap">
-                        <button class="btn btn-danger" onclick="deleteFw(${f.id}, '${esc(f.version)}')">删除</button>
+                        <button class="btn btn-danger" data-version="${esc(f.version)}" onclick="deleteFw(${f.id}, this.dataset.version)">删除</button>
                     </td>
                 </tr>`).join('');
         }

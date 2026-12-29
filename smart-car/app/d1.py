@@ -5,7 +5,6 @@
 凭证：.env 的 CF_ACCOUNT_ID / CF_D1_DATABASE_ID / CF_API_TOKEN。
 """
 import json
-import os
 import time
 import urllib.request
 import urllib.error
@@ -23,9 +22,9 @@ class D1Error(Exception):
 
 
 def _cfg():
-    account = getattr(settings, "CF_ACCOUNT_ID", "") or os.environ.get("CF_ACCOUNT_ID", "")
-    db_id = getattr(settings, "CF_D1_DATABASE_ID", "") or os.environ.get("CF_D1_DATABASE_ID", "")
-    token = getattr(settings, "CF_API_TOKEN", "") or os.environ.get("CF_API_TOKEN", "")
+    account = settings.CF_ACCOUNT_ID
+    db_id = settings.CF_D1_DATABASE_ID
+    token = settings.CF_API_TOKEN
     return account, db_id, token
 
 
