@@ -19,8 +19,12 @@
     .fw-tabs button.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
 
     .fw-type-tag { white-space: nowrap; }
-    .r-filename { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .task-list .log-item { font-size: 13px; }
+
+    /* 版本列：版本号为主视觉，徽标随行 */
+    td.fw-version-cell { white-space: nowrap; }
+
+    /* 文件名：收窄省略，悬浮看全名 */
+    .r-filename { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* 最新版本徽标 */
     .latest-badge {
@@ -36,6 +40,45 @@
     /* MD5 复制 */
     .md5-copy { cursor: pointer; border-bottom: 1px dashed var(--text-3); }
     .md5-copy:hover { color: var(--primary); border-bottom-color: var(--primary); }
+
+    /* ===== 最近下发面板：卡片式条目 ===== */
+    .task-list .fw-task {
+        display: flex; align-items: center; gap: 12px;
+        padding: 11px 2px; border-bottom: 1px dashed var(--border-2);
+    }
+    .task-list .fw-task:last-child { border-bottom: none; }
+    .fw-task .avatar {
+        width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 12px; font-weight: 700;
+    }
+    .avatar.av-car { background: var(--tag-car-bg); color: var(--tag-car-fg); }
+    .avatar.av-remote { background: var(--tag-remote-bg); color: var(--tag-remote-fg); }
+    .fw-task .mid { flex: 1; min-width: 0; }
+    .fw-task .dev { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fw-task .sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+    .fw-task .sub .v { color: var(--primary); font-weight: 600; }
+    .fw-task .when { font-size: 12px; color: var(--text-3); white-space: nowrap; align-self: flex-start; margin-top: 2px; }
+
+    /* ===== 下发明细浮窗 ===== */
+    .sent-modal { max-width: 400px; }
+    .sent-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .sent-head .mono { font-size: 16px; font-weight: 700; }
+    .sent-list { max-height: 300px; overflow-y: auto; margin: 12px 0 4px; }
+    .sent-list .sent-row {
+        display: flex; align-items: center; gap: 10px;
+        padding: 9px 2px; border-bottom: 1px dashed var(--border-2); font-size: 13px;
+    }
+    .sent-list .sent-row:last-child { border-bottom: none; }
+    .sent-row .idx {
+        width: 22px; height: 22px; border-radius: 999px; flex-shrink: 0;
+        background: var(--hover); color: var(--text-3);
+        display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600;
+    }
+    .sent-row .dev { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sent-row .dot-on { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+    .sent-row .when { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+    .sent-empty { color: var(--text-3); font-size: 13px; text-align: center; padding: 18px 0; }
 
     /* 上传表单 */
     .upload-form label { display: block; font-size: 13px; color: var(--text-2); margin: 12px 0 5px; }
@@ -62,7 +105,7 @@
     .progress-bar .fill { height: 100%; width: 0%; background: #fff; border-radius: 4px; transition: width .2s; }
 
     /* 备注列 */
-    td.remark-cell { max-width: 120px; }
+    td.remark-cell { max-width: 120px; }</style>
     .remark-btn {
         display: inline-flex; align-items: center; gap: 4px;
         border: none; background: none; padding: 0;
@@ -80,12 +123,7 @@
         border-radius: 10px; box-shadow: var(--shadow-lg); padding: 12px 14px;
         max-width: 320px; min-width: 180px; font-size: 13px; color: var(--text);
         line-height: 1.6; word-break: break-all; z-index: 130;
-    }
-
-    /* 下发明细浮窗（复用 modal 体系） */
-    .sent-list { max-height: 260px; overflow-y: auto; margin: 12px 0; }
-    .sent-list .log-item { font-size: 13px; }
-</style>
+    }</style>
 {% endblock %}
 {% block content %}
     <div class="fw-tabs">
@@ -98,16 +136,14 @@
         <table class="grid" id="fw-table">
             <thead>
                 <tr>
-                    <th style="width:44px">ID</th>
-                    <th style="width:80px">类型</th>
-                    <th style="width:130px">版本</th>
+                    <th style="width:76px">类型 / 版本</th>
                     <th class="r-filename">文件</th>
-                    <th style="width:90px">大小</th>
-                    <th style="width:120px">MD5</th>
+                    <th style="width:84px">大小</th>
                     <th style="width:70px">下发</th>
-                    <th style="width:110px">备注</th>
-                    <th style="width:150px">上传时间</th>
-                    <th style="width:90px">操作</th>
+                    <th style="width:108px">备注</th>
+                    <th style="width:86px">MD5</th>
+                    <th style="width:140px">上传时间</th>
+                    <th style="width:110px">操作</th>
                 </tr>
             </thead>
             <tbody id="fw-tbody"></tbody>
@@ -161,8 +197,12 @@
 
     <!-- 下发明细 -->
     <div class="modal-mask" id="sent-modal">
-        <div class="modal">
-            <h3 id="sent-title">下发记录</h3>
+        <div class="modal sent-modal">
+            <div class="sent-head">
+                <span class="tag tag-car" id="sent-type-tag">固件</span>
+                <span class="mono" id="sent-ver"></span>
+            </div>
+            <p id="sent-sub" style="margin:2px 0 0;font-size:13px"></p>
             <div class="sent-list" id="sent-list"></div>
             <div class="btns">
                 <button class="btn" style="background:var(--hover);color:var(--text)" onclick="closeModal('sent-modal')">关闭</button>
@@ -247,20 +287,22 @@
             tbody.innerHTML = list.map(f => {
                 const st = sentStats[f.id] || {n: 0, devices: []};
                 const isLatest = latestIds.has(f.id);
+                const typeTag = f.fw_type === 'car' ? 'car' : 'remote';
                 return `
-                <tr>
-                    <td>${f.id}</td>
-                    <td><span class="tag ${f.fw_type === 'car' ? 'tag-car' : 'tag-remote'} fw-type-tag">${f.fw_type === 'car' ? '小车' : '遥控'}</span></td>
-                    <td><span class="mono">v${esc(f.version)}</span>${isLatest ? '<span class="latest-badge">最新</span>' : ''}</td>
+                <tr title="ID ${f.id}">
+                    <td class="fw-version-cell">
+                        <span class="tag tag-${typeTag} fw-type-tag">${f.fw_type === 'car' ? '小车' : '遥控'}</span>
+                        <span class="mono" style="margin-left:6px">v${esc(f.version)}</span>${isLatest ? '<span class="latest-badge">最新</span>' : ''}
+                    </td>
                     <td class="r-filename mono" title="${esc(f.filename)}">${esc(f.filename)}</td>
                     <td>${fmtSize(f.size)}</td>
-                    <td class="mono" style="font-size:12px"><span class="md5-copy" title="点击复制完整 MD5" onclick="copyMd5('${esc(f.md5)}')">${esc((f.md5||'').slice(0,8))}…</span></td>
                     <td class="fw-sent">${st.n
-                        ? `<a href="javascript:void(0)" onclick="showSentDetail(${f.id})"><span class="n">${st.n}</span> 次</a>`
+                        ? `<a href="javascript:void(0)" title="查看下发明细" onclick="showSentDetail(${f.id})"><span class="n">${st.n}</span> 次</a>`
                         : '<span style="color:var(--text-3)">—</span>'}</td>
                     <td class="remark-cell">${f.remark
                         ? `<button class="remark-btn" data-remark="${esc(f.remark)}" onclick="showRemark(event, this)"><span class="txt">${esc(f.remark)}</span>📋</button>`
                         : '<span style="color:var(--text-3)">—</span>'}</td>
+                    <td class="mono" style="font-size:12px"><span class="md5-copy" title="点击复制完整 MD5" onclick="copyMd5('${esc(f.md5)}')">${esc((f.md5||'').slice(0,8))}…</span></td>
                     <td>${esc((f.created_at||'').slice(5,16))}</td>
                     <td style="white-space:nowrap">
                         <button class="btn btn-danger" onclick="askDeleteFw(${f.id})">删除</button>
@@ -282,14 +324,22 @@
     function renderTasks() {
         const box = document.getElementById('task-list');
         if (!allTasks.length) {
-            box.innerHTML = '<div style="color:var(--text-3);font-size:13px;text-align:center;padding:16px 0">暂无下发记录</div>';
+            box.innerHTML = '<div class="sent-empty">暂无下发记录<br><span style="font-size:12px">在「设备管理」页对设备下发固件后显示</span></div>';
             return;
         }
-        box.innerHTML = allTasks.map(t => `
-            <div class="log-item">
-                <span class="what">${esc(t.device_name || t.device_mac || '?')} → ${esc(t.fw_type || '')} v${esc(t.fw_version || '?')}</span>
-                <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
-            </div>`).join('');
+        box.innerHTML = allTasks.map(t => {
+            const isCar = t.fw_type === 'car';
+            const dev = t.device_name || t.device_mac || '?';
+            return `
+            <div class="fw-task">
+                <div class="avatar ${isCar ? 'av-car' : 'av-remote'}" title="${isCar ? '小车固件' : '遥控器固件'}">${isCar ? '车' : '控'}</div>
+                <div class="mid">
+                    <div class="dev" title="${esc(dev)}">${esc(dev)}</div>
+                    <div class="sub">下发 ${isCar ? '小车' : '遥控器'}固件 <span class="v">v${esc(t.fw_version || '?')}</span></div>
+                </div>
+                <div class="when">${esc((t.created_at||'').slice(5,16))}</div>
+            </div>`;
+        }).join('');
     }
 
     // ===== 下发明细 =====
@@ -297,13 +347,25 @@
         const f = allFirmwares.find(x => x.id === fwId);
         if (!f) return;
         const tasks = allTasks.filter(t => t.firmware_id === fwId);
-        document.getElementById('sent-title').innerHTML =
-            `v${esc(f.version)} 下发记录（${tasks.length} 次）`;
-        document.getElementById('sent-list').innerHTML = tasks.map(t => `
-            <div class="log-item">
-                <span class="what">${esc(t.device_name || t.device_mac || '?')}</span>
+        const isCar = f.fw_type === 'car';
+
+        const tag = document.getElementById('sent-type-tag');
+        tag.textContent = isCar ? '小车固件' : '遥控器固件';
+        tag.className = 'tag ' + (isCar ? 'tag-car' : 'tag-remote');
+        document.getElementById('sent-ver').textContent = 'v' + f.version;
+        document.getElementById('sent-sub').innerHTML =
+            `共下发 <b>${tasks.length}</b> 次 · ${fmtSize(f.size)} · 上传于 ${esc((f.created_at||'').slice(0,10))}`;
+
+        document.getElementById('sent-list').innerHTML = tasks.length ? tasks.map((t, i) => {
+            const dev = t.device_name || t.device_mac || '?';
+            return `
+            <div class="sent-row">
+                <span class="idx">${i + 1}</span>
+                <span class="dot-on" title="已下发"></span>
+                <span class="dev" title="${esc(dev)}">${esc(dev)}</span>
                 <span class="when">${esc((t.created_at||'').slice(5,16))}</span>
-            </div>`).join('') || '<div style="color:var(--text-3)">无记录</div>';
+            </div>`;
+        }).join('') : '<div class="sent-empty">无记录</div>';
         document.getElementById('sent-modal').classList.add('show');
     }
 
@@ -442,10 +504,13 @@
         if (!f) return;
         deleteTargetId = id;
         const n = allTasks.filter(t => t.firmware_id === id).length;
+        const isCar = f.fw_type === 'car';
         document.getElementById('del-info').innerHTML =
-            `固件 <b>${f.fw_type === 'car' ? '小车' : '遥控器'} v${esc(f.version)}</b> (${fmtSize(f.size)})<br>` +
+            `<span class="tag ${isCar ? 'tag-car' : 'tag-remote'}">${isCar ? '小车' : '遥控器'}</span>` +
+            ` <span class="mono" style="font-weight:700">v${esc(f.version)}</span>` +
+            ` <span style="color:var(--text-3);font-size:13px">(${fmtSize(f.size)})</span><br>` +
             `<span style="color:var(--danger)">R2 对象将同时删除，不可恢复。</span>` +
-            (n ? `<br>该固件已被下发 ${n} 次，删除后 OTA 记录将失去关联。` : '');
+            (n ? `<br><span style="font-size:13px">该固件已被下发 <b style="color:var(--primary)">${n}</b> 次，删除后 OTA 记录将失去关联。</span>` : '');
         document.getElementById('del-confirm-btn').onclick = doDeleteFw;
         document.getElementById('del-modal').classList.add('show');
     }
